@@ -13,11 +13,13 @@
 - 还款：从余额账号还到信用账号
 - 手机号：多个号码，话费余额、自定义月租、扣费日；充值选付款账号自动记支出，也可勾「免费活动充值」（运营商赠送，只加话费余额、不记支出、不扣账号，累计充值里单独标其中免费活动）；每月实际扣费单独记录，历史充值/扣费和累计可查，话费不够扣月租提醒
 - 备份：JSON 全量导出/导入（系统文件选择器）、CSV 账目导出
-- 分组折叠与排序：账号按类型、手机号按运营商分组折叠（首页话费也折叠）；组内与组间全部按余额/已欠/话费从大到小
+- 分组折叠与排序：账号按类型、手机号按运营商分组折叠（首页话费也折叠）；账号按净值从大到小（余额多的靠前、信用欠得少的靠前，组间按净值合计），手机号按话费从大到小
 - 统计与预算：首页近 6 个月收支趋势图、本月支出分类占比 Top5、月预算进度（备份页设置）
 - 本地通知：备份页开启后每天约 9 点检查，还款前 3 天、话费不够扣前 2 天发系统通知（需授权通知权限，无联网）
-- 应用锁：4-6 位数字密码（备份页设置，哈希存储），打开/切后台超 1 分钟需解锁
-- 桌面小组件：净资产/总欠款/本月支出，长按桌面添加
+- 应用锁：4-6 位数字密码（备份页设置，哈希存储），打开/切后台超 1 分钟需解锁；可开启指纹/面容解锁（系统 BiometricPrompt，失败回退输密码）
+- 周期账单：房租/订阅等每月固定收支（账目页添加），到期自动记账或先弹窗确认，每月只记一次防重复，到期前有本地通知提醒
+- 账目照片：记账/编辑账目可附小票发票照片（压缩存 App 私有目录，点图看大图，列表标 📷）；照片文件不进 JSON 备份，换机后照片不在、账目不受影响
+- 桌面小组件：蓝灰渐变圆角，净资产大字+总余额、总欠款/本月支出两格，大小拉伸自适应，点 ↻ 手动刷新、记账后自动刷新，长按桌面添加
 - 自动备份：可选开启，每次记账自动覆盖备份到「下载/记账本自动备份.json」（安卓 10+）
 
 ## 数据格式（与 Muse 空间「记账本」互通）
@@ -25,7 +27,8 @@
 - `format`: `ji-zhang-ben-backup`，`format_version`: 1
 - `accounts[]`：id / name / kind(balance|credit) / subtype / balance_cents / owed_cents / credit_limit_cents / statement_day / repayment_day / archived（金额 *_cents 单位分，*_yuan 单位元，以 cents 为准）
 - `phones[]`：id / number / label / carrier / balance_cents / monthly_fee_cents / billing_day
-- `transactions[]`：id / kind(expense|income|repayment|phone_deduction) / account_id / to_account_id / phone_id / amount_cents / category / note / occurred_at(ISO UTC) / occurred_at_beijing；可选 `free_topup:true`=免费活动充值（只加话费余额、不记支出、account_id=0），旧备份无此字段不受影响
+- `transactions[]`：id / kind(expense|income|repayment|phone_deduction) / account_id / to_account_id / phone_id / amount_cents / category / note / occurred_at(ISO UTC) / occurred_at_beijing；可选 `free_topup:true`=免费活动充值（只加话费余额、不记支出、account_id=0）；可选 `attachment`=照片文件名（照片文件在 App 私有目录、不进备份）；可选 `recurring_id`/`recurring_ym`=周期账单生成的账目。旧备份无这些字段不受影响
+- `recurring_bills[]`（可选）：周期账单规则 id / name / kind / account_id / amount_cents / day_of_month / category / auto（true 到期自动记账，false 到期弹窗确认）/ enabled / last_posted_ym（上次已记月份，防重复）；旧备份无此字段按无周期账单处理
 - 账号与话费余额是当前值，导入直接采用，不用账目重算
 - App 内部存储文件就是同一结构（files/jizhangben.json）
 

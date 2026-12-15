@@ -92,6 +92,24 @@ public class ReminderReceiver extends BroadcastReceiver {
                         + yuan(p.optLong("monthly_fee_cents")) + "，余额 "
                         + yuan(p.optLong("balance_cents")) + " 不够，记得充值");
             }
+            JSONArray recs = data.optJSONArray("recurring_bills");
+            if (recs != null) for (int i = 0; i < recs.length(); i++) {
+                JSONObject r = recs.optJSONObject(i);
+                if (!r.optBoolean("enabled", true)) continue;
+                Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+                String ym = String.format(Locale.US, "%04d-%02d",
+                    now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1);
+                if (ym.equals(r.optString("last_posted_ym"))) continue;
+                int d = daysUntil(r.optInt("day_of_month", 1));
+                if (d > 2) continue;
+                String key = today + "_recurring_" + r.optLong("id");
+                if (!sent.add(key)) continue;
+                notify(ctx, nid++, "周期账单提醒",
+                    "「" + r.optString("name") + "」" + (d == 0 ? "今天" : d + " 天后")
+                        + "到期 " + yuan(r.optLong("amount_cents"))
+                        + (r.optBoolean("auto") ? "，打开记账本会自动记账"
+                                                : "，打开记账本确认记账"));
+            }
             sp.edit().putStringSet("notify_sent", sent).apply();
         } catch (Exception ignored) {}
     }

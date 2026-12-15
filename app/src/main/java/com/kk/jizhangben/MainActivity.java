@@ -39,7 +39,9 @@ public class MainActivity extends Activity {
     String txQuery = "", txKindFilter = "all";
     boolean txAllMonths = true; int txMonthOffset = 0;
     File storeFile;
-    static final int REQ_EXPORT_JSON = 1, REQ_EXPORT_CSV = 2, REQ_IMPORT = 3;
+    static final int REQ_EXPORT_JSON = 1, REQ_EXPORT_CSV = 2, REQ_IMPORT = 3, REQ_PHOTO = 4;
+    JSONObject photoTargetTx; ImageView photoPreview; TextView photoHint; boolean recurringChecked;
+    String pendingPhoto; // 新记账时先选的照片文件名，保存后挂到账目上
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -127,6 +129,7 @@ public class MainActivity extends Activity {
         render();
         if (prefs().getBoolean("notify_on", false)) ReminderReceiver.schedule(this);
         maybeLock();
+        if (unlocked || prefs().getString("pin_hash", "").isEmpty()) checkRecurring();
     }
     static boolean unlocked = false;
     @Override protected void onResume() {
@@ -137,6 +140,7 @@ public class MainActivity extends Activity {
             unlocked = false;
             maybeLock();
         }
+        if (unlocked) checkRecurring();
     }
     @Override protected void onPause() {
         super.onPause();
@@ -152,6 +156,44 @@ public class MainActivity extends Activity {
             return sb.toString();
         } catch (Exception e) { return ""; }
     }
+    boolean biometricAvailable() {
+        if (Build.VERSION.SDK_INT < 28) return false;
+        try {
+            android.hardware.biometrics.BiometricManager bm =
+                (android.hardware.biometrics.BiometricManager)
+                    getSystemService(BIOMETRIC_SERVICE);
+            return bm != null && bm.canAuthenticate(
+                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS;
+        } catch (Exception e) { return false; }
+    }
+    void promptBiometric(AlertDialog lockDialog) {
+        if (!biometricAvailable()) { toast("这台手机没录指纹/面容，或系统不支持"); return; }
+        try {
+            android.hardware.biometrics.BiometricPrompt bp =
+                new android.hardware.biometrics.BiometricPrompt.Builder(this)
+                    .setTitle("指纹解锁记账本")
+                    .setSubtitle("验证指纹/面容，或点「用密码」输密码")
+                    .setNegativeButton("用密码", getMainExecutor(), (d, w) -> {})
+                    .build();
+            bp.authenticate(new android.os.CancellationSignal(), getMainExecutor(),
+                new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    @Override public void onAuthenticationSucceeded(
+                            android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                        unlocked = true;
+                        if (lockDialog != null) lockDialog.dismiss();
+                        checkRecurring();
+                    }
+                    @Override public void onAuthenticationError(int code, CharSequence msg) {
+                        // 失败/取消不锁死，密码框还在，可输密码或再点指纹
+                        if (code != android.hardware.biometrics.BiometricPrompt
+                                .BIOMETRIC_ERROR_USER_CANCELED
+                            && code != 13) // 13 = 点了「用密码」负按钮
+                            toast("指纹验证没通过，可输密码解锁");
+                    }
+                });
+        } catch (Exception e) { toast("指纹不可用，可输密码解锁"); }
+    }
     void maybeLock() {
         String hash = prefs().getString("pin_hash", "");
         if (hash.isEmpty() || unlocked) return;
@@ -159,16 +201,26 @@ public class MainActivity extends Activity {
         pin.setInputType(InputType.TYPE_CLASS_NUMBER
             | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pin.setGravity(Gravity.CENTER);
-        AlertDialog d = new AlertDialog.Builder(this)
+        boolean useBio = prefs().getBoolean("fingerprint_on", false) && biometricAvailable();
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
             .setTitle("🔒 记账本已锁定").setView(pin)
             .setCancelable(false)
-            .setPositiveButton("解锁", null).create();
-        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE)
-            .setOnClickListener(v -> {
-                if (pinHash(pin.getText().toString()).equals(hash)) {
-                    unlocked = true; d.dismiss();
-                } else { toast("密码不对"); pin.setText(""); }
-            }));
+            .setPositiveButton("解锁", null);
+        if (useBio) b.setNeutralButton("指纹解锁", null);
+        AlertDialog d = b.create();
+        d.setOnShowListener(x -> {
+            d.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    if (pinHash(pin.getText().toString()).equals(hash)) {
+                        unlocked = true; d.dismiss(); checkRecurring();
+                    } else { toast("密码不对"); pin.setText(""); }
+                });
+            if (useBio) {
+                d.getButton(AlertDialog.BUTTON_NEUTRAL)
+                    .setOnClickListener(v -> promptBiometric(d));
+                promptBiometric(d); // 打开先弹指纹，失败自动回退密码框
+            }
+        });
         d.show();
     }
 
@@ -358,12 +410,21 @@ public class MainActivity extends Activity {
     JSONArray accounts() { return data.optJSONArray("accounts"); }
     JSONArray phones() { return data.optJSONArray("phones"); }
     JSONArray txs() { return data.optJSONArray("transactions"); }
+    JSONArray recurring() {
+        JSONArray r = data.optJSONArray("recurring_bills");
+        if (r == null) {
+            r = new JSONArray();
+            try { data.put("recurring_bills", r); } catch (Exception e) {}
+        }
+        return r;
+    }
     void load() {
         try {
             if (storeFile.exists()) {
                 String s = new String(readAll(new FileInputStream(storeFile)), StandardCharsets.UTF_8);
                 data = new JSONObject(s);
                 if (accounts() == null || phones() == null || txs() == null) throw new Exception();
+                recurring(); // 旧数据无周期账单字段时补空数组
                 return;
             }
         } catch (Exception e) { /* fallthrough */ }
@@ -372,6 +433,7 @@ public class MainActivity extends Activity {
             data.put("accounts", new JSONArray());
             data.put("phones", new JSONArray());
             data.put("transactions", new JSONArray());
+            data.put("recurring_bills", new JSONArray());
         } catch (Exception e) {}
     }
     void save() {
@@ -864,15 +926,15 @@ public class MainActivity extends Activity {
         for (int i = 0; i < order.length; i++) if (order[i].equals(g)) return i;
         return 50;
     }
-    /** 账号排序金额：余额类看余额，信用类看已欠 */
-    long accountAmount(JSONObject a) {
+    /** 账号净值：余额类为余额，信用类为负的已欠（欠得越多净值越小，排越后面） */
+    long accountNet(JSONObject a) {
         return "credit".equals(a.optString("kind"))
-            ? a.optLong("owed_cents") : a.optLong("balance_cents");
+            ? -a.optLong("owed_cents") : a.optLong("balance_cents");
     }
-    /** 全部按余额/已欠从大到小（同额按名称） */
+    /** 全部按净值从大到小：余额多的靠前，信用欠得少的靠前（同额按名称） */
     void sortAccountsDesc(List<JSONObject> list) {
         Collections.sort(list, (x, y) -> {
-            int d = Long.compare(accountAmount(y), accountAmount(x));
+            int d = Long.compare(accountNet(y), accountNet(x));
             return d != 0 ? d : x.optString("name").compareTo(y.optString("name"));
         });
     }
@@ -914,13 +976,13 @@ public class MainActivity extends Activity {
         }
         for (List<JSONObject> l : groups.values()) sortAccountsDesc(l);
         List<String> keys = new ArrayList<>(groups.keySet());
-        // 组间按组内余额/已欠合计从大到小；已归档永远最后
+        // 组间按组内净值合计从大到小（信用组欠得越少越靠前）；已归档永远最后
         Collections.sort(keys, (x, y) -> {
             boolean ax = "已归档".equals(x), ay = "已归档".equals(y);
             if (ax != ay) return ax ? 1 : -1;
             long sx = 0, sy = 0;
-            for (JSONObject a : groups.get(x)) sx += accountAmount(a);
-            for (JSONObject a : groups.get(y)) sy += accountAmount(a);
+            for (JSONObject a : groups.get(x)) sx += accountNet(a);
+            for (JSONObject a : groups.get(y)) sy += accountNet(a);
             int d = Long.compare(sy, sx);
             if (d != 0) return d;
             d = groupOrder(x) - groupOrder(y);
@@ -1159,7 +1221,8 @@ public class MainActivity extends Activity {
                 .setPositiveButton("保存", (d, w) -> {
                     String a = p1.getText().toString(), b = p2.getText().toString();
                     if (a.isEmpty() && b.isEmpty()) {
-                        prefs().edit().remove("pin_hash").apply();
+                        prefs().edit().remove("pin_hash")
+                            .putBoolean("fingerprint_on", false).apply();
                         toast("应用锁已关闭"); render(); return;
                     }
                     if (!a.matches("\\d{4,6}") || !a.equals(b)) {
@@ -1169,6 +1232,19 @@ public class MainActivity extends Activity {
                     unlocked = true;
                     toast("应用锁已开启，记住密码"); render();
                 }).setNegativeButton("取消", null).create());
+        }));
+        boolean bioOn = prefs().getBoolean("fingerprint_on", false);
+        c.addView(tv("指纹解锁：" + (!hasPin ? "先设置应用锁密码才能开"
+            : bioOn ? "已开启（锁定时先弹指纹，失败输密码）"
+            : biometricAvailable() ? "未开启" : "这台手机没录指纹/面容或系统不支持"),
+            13, MUTED, false));
+        c.addView(ghostBtn(bioOn ? "关闭指纹解锁" : "开启指纹解锁", v -> {
+            if (!hasPin) { toast("先设置应用锁密码"); return; }
+            if (!bioOn && !biometricAvailable()) {
+                toast("没检测到已录入的指纹/面容"); return;
+            }
+            prefs().edit().putBoolean("fingerprint_on", !bioOn).apply();
+            toast(!bioOn ? "指纹解锁已开启" : "指纹解锁已关闭"); render();
         }));
         boolean autoBk = prefs().getBoolean("auto_backup", false);
         c.addView(tv("自动备份到下载目录：" + (autoBk
@@ -1224,6 +1300,7 @@ public class MainActivity extends Activity {
         olp.bottomMargin = dp(12);
         ops.setLayoutParams(olp);
         content.addView(ops);
+        content.addView(recurringCard());
         // 搜索 + 类型筛选 + 月份
         LinearLayout fc = card();
         LinearLayout searchRow = new LinearLayout(this);
@@ -1370,6 +1447,7 @@ public class MainActivity extends Activity {
             String sub = t.optString("occurred_at_beijing");
             if (!t.optString("category").isEmpty()) sub += "　" + t.optString("category");
             if (!t.optString("note").isEmpty()) sub += "　" + t.optString("note");
+            if (!t.optString("attachment").isEmpty()) sub += "　📷有照片";
             if (!first) c.addView(divider());
             first = false;
             LinearLayout row = new LinearLayout(this);
@@ -1405,6 +1483,223 @@ public class MainActivity extends Activity {
             c.addView(row);
         }
         content.addView(c);
+    }
+
+    // ---------- 周期账单（房租/订阅，每月自动记或到期确认） ----------
+    LinearLayout recurringCard() {
+        LinearLayout c = card();
+        c.addView(sectionTitle("周期账单"));
+        c.addView(tv("房租/订阅等每月固定收支：到期自动记账，或先提醒你确认；每月只记一次，不重复",
+            12, FAINT, false));
+        if (recurring().length() == 0)
+            c.addView(emptyState("↻", "还没有周期账单\n点下面添加，如房租每月 1 号"));
+        for (int i = 0; i < recurring().length(); i++) {
+            JSONObject r = recurring().optJSONObject(i);
+            if (i > 0) c.addView(divider());
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(8), 0, dp(8));
+            if (!r.optBoolean("enabled", true)) row.setAlpha(0.45f);
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            TextView t1 = tv(r.optString("name")
+                + (r.optBoolean("enabled", true) ? "" : "（已停用）"), 15, TEXT, true);
+            t1.setSingleLine(true);
+            t1.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            mid.addView(t1);
+            String sub = "每月 " + r.optInt("day_of_month", 1) + " 号 · "
+                + accountName(r.optLong("account_id")) + " · "
+                + (r.optBoolean("auto") ? "自动记账" : "到期确认")
+                + (r.optString("last_posted_ym").isEmpty() ? ""
+                    : " · 上次 " + r.optString("last_posted_ym"));
+            TextView t2 = tv(sub, 12, MUTED, false);
+            t2.setSingleLine(true);
+            t2.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            t2.setPadding(0, dp(3), 0, 0);
+            mid.addView(t2);
+            row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
+            boolean inc = "income".equals(r.optString("kind"));
+            TextView amt = tv((inc ? "+" : "-") + yuan(r.optLong("amount_cents")),
+                16, inc ? RED : GREEN, true);
+            amt.setSingleLine(true);
+            amt.setPadding(dp(8), 0, 0, 0);
+            row.addView(amt);
+            row.addView(tv(" ›", 16, FAINT, false));
+            row.setOnClickListener(v -> dialogRecurring(r));
+            c.addView(row);
+        }
+        Button add = ghostBtn("＋ 添加周期账单", v -> dialogRecurring(null));
+        ((LinearLayout.LayoutParams) add.getLayoutParams()).topMargin = dp(10);
+        ((LinearLayout.LayoutParams) add.getLayoutParams()).bottomMargin = 0;
+        c.addView(add);
+        return c;
+    }
+    void dialogRecurring(JSONObject existing) {
+        boolean isNew = existing == null;
+        List<JSONObject> accs = activeAccounts(null);
+        if (accs.isEmpty()) { toast("先去「账号」页添加账号"); return; }
+        LinearLayout box = formBox();
+        EditText name = input("名称（如 房租/视频会员）",
+            isNew ? "" : existing.optString("name"), false);
+        Spinner kindSp = spinner(Arrays.asList("支出", "收入"),
+            !isNew && "income".equals(existing.optString("kind")) ? 1 : 0);
+        Spinner accSp = spinner(names(accs),
+            isNew ? 0 : selIndex(accs, existing.optLong("account_id")));
+        EditText amt = input("金额（元）", isNew ? ""
+            : String.format(Locale.US, "%.2f", existing.optLong("amount_cents") / 100.0), true);
+        EditText day = input("每月几号（1-31）",
+            isNew ? "1" : "" + existing.optInt("day_of_month", 1), true);
+        EditText cat = input("分类", isNew ? "" : existing.optString("category"), false);
+        Spinner modeSp = spinner(Arrays.asList("到期自动记账", "到期先提醒我确认"),
+            !isNew && !existing.optBoolean("auto") ? 1 : 0);
+        CheckBox enabled = checkBox("启用", isNew || existing.optBoolean("enabled", true));
+        box.addView(fieldLabel("名称")); box.addView(name);
+        box.addView(fieldLabel("类型")); box.addView(kindSp);
+        box.addView(fieldLabel("账号")); box.addView(accSp);
+        box.addView(fieldLabel("金额（元）")); box.addView(amt);
+        box.addView(fieldLabel("每月几号")); box.addView(day);
+        box.addView(fieldLabel("分类")); box.addView(cat);
+        box.addView(fieldLabel("到期处理")); box.addView(modeSp);
+        box.addView(enabled);
+        AlertDialog[] holder = new AlertDialog[1];
+        if (!isNew) {
+            Button delB = ghostBtn("删除这个周期账单", v ->
+                styleDialog(new AlertDialog.Builder(this)
+                    .setTitle("删除周期账单？")
+                    .setMessage("只删周期规则，已记的账目保留")
+                    .setPositiveButton("删除", (d, w) -> {
+                        int idx = indexOf(recurring(), existing);
+                        if (idx >= 0) recurring().remove(idx);
+                        if (holder[0] != null) holder[0].dismiss();
+                        save(); render(); toast("已删除周期账单");
+                    }).setNegativeButton("取消", null).create()));
+            delB.setTextColor(RED);
+            box.addView(delB);
+        }
+        ScrollView sv = new ScrollView(this); sv.addView(box);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+            .setTitle(isNew ? "添加周期账单" : "编辑周期账单").setView(sv)
+            .setPositiveButton("保存", (d, w) -> {
+                long cents = parseCents(amt.getText().toString());
+                if (name.getText().toString().trim().isEmpty()) { toast("名称不能为空"); return; }
+                if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对，未保存"); return; }
+                int dom;
+                try { dom = Integer.parseInt(day.getText().toString().trim()); }
+                catch (Exception e) { dom = 0; }
+                if (dom < 1 || dom > 31) { toast("每月几号要填 1-31"); return; }
+                try {
+                    JSONObject r = isNew ? new JSONObject() : existing;
+                    if (isNew) {
+                        r.put("id", nextId(recurring()));
+                        r.put("last_posted_ym", "");
+                    }
+                    r.put("name", name.getText().toString().trim());
+                    r.put("kind", kindSp.getSelectedItemPosition() == 1 ? "income" : "expense");
+                    r.put("account_id", accs.get(accSp.getSelectedItemPosition()).optLong("id"));
+                    r.put("amount_cents", cents);
+                    r.put("amount_yuan", cents / 100.0);
+                    r.put("day_of_month", dom);
+                    r.put("category", cat.getText().toString());
+                    r.put("auto", modeSp.getSelectedItemPosition() == 0);
+                    r.put("enabled", enabled.isChecked());
+                    if (isNew) recurring().put(r);
+                    save(); render(); toast("周期账单已保存");
+                    recurringChecked = false; checkRecurring();
+                } catch (Exception e) { toast("保存失败"); }
+            }).setNegativeButton("取消", null).create();
+        holder[0] = dlg;
+        styleDialog(dlg);
+    }
+    String currentYm() {
+        Calendar c = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+        return String.format(Locale.US, "%04d-%02d",
+            c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1);
+    }
+    boolean recurringDue(JSONObject r) {
+        if (!r.optBoolean("enabled", true)) return false;
+        if (currentYm().equals(r.optString("last_posted_ym"))) return false;
+        Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+        int dueDay = Math.min(r.optInt("day_of_month", 1),
+            now.getActualMaximum(Calendar.DAY_OF_MONTH));
+        return now.get(Calendar.DAY_OF_MONTH) >= dueDay;
+    }
+    void postRecurring(JSONObject r) {
+        try {
+            JSONObject t = new JSONObject();
+            t.put("id", nextId(txs()));
+            t.put("kind", r.optString("kind", "expense"));
+            t.put("account_id", r.optLong("account_id"));
+            t.put("to_account_id", JSONObject.NULL);
+            t.put("phone_id", JSONObject.NULL);
+            t.put("amount_cents", r.optLong("amount_cents"));
+            t.put("amount_yuan", r.optLong("amount_cents") / 100.0);
+            t.put("category", r.optString("category").isEmpty()
+                ? "周期账单" : r.optString("category"));
+            t.put("note", "周期账单·" + r.optString("name"));
+            t.put("recurring_id", r.optLong("id"));
+            t.put("recurring_ym", currentYm());
+            long now = System.currentTimeMillis();
+            t.put("occurred_at", isoUtc(now));
+            t.put("occurred_at_beijing", beijing(now));
+            txs().put(t);
+            applyTx(t, 1);
+            r.put("last_posted_ym", currentYm());
+        } catch (Exception e) {}
+    }
+    /** 到期处理：自动的直接记账，确认的弹窗问；每月只记一次（last_posted_ym 防重复） */
+    void checkRecurring() {
+        if (recurringChecked) return;
+        recurringChecked = true;
+        List<JSONObject> dueAuto = new ArrayList<>(), dueConfirm = new ArrayList<>();
+        for (int i = 0; i < recurring().length(); i++) {
+            JSONObject r = recurring().optJSONObject(i);
+            if (!recurringDue(r)) continue;
+            // 双保险：本月已有该周期账单的账目就不再记
+            boolean already = false;
+            for (int j = 0; j < txs().length(); j++) {
+                JSONObject t = txs().optJSONObject(j);
+                if (t.optLong("recurring_id", -1) == r.optLong("id")
+                        && currentYm().equals(t.optString("recurring_ym"))) already = true;
+            }
+            if (already) {
+                try { r.put("last_posted_ym", currentYm()); } catch (Exception e) {}
+                continue;
+            }
+            (r.optBoolean("auto") ? dueAuto : dueConfirm).add(r);
+        }
+        if (!dueAuto.isEmpty()) {
+            StringBuilder names = new StringBuilder();
+            for (JSONObject r : dueAuto) {
+                postRecurring(r);
+                if (names.length() > 0) names.append("、");
+                names.append(r.optString("name"));
+            }
+            save(); render();
+            toast("周期账单已自动记账：" + names);
+        }
+        confirmRecurringQueue(dueConfirm, 0);
+    }
+    void confirmRecurringQueue(List<JSONObject> queue, int idx) {
+        if (idx >= queue.size()) return;
+        JSONObject r = queue.get(idx);
+        boolean inc = "income".equals(r.optString("kind"));
+        styleDialog(new AlertDialog.Builder(this)
+            .setTitle("周期账单到期")
+            .setMessage("「" + r.optString("name") + "」" + (inc ? "收入 " : "支出 ")
+                + yuan(r.optLong("amount_cents")) + "，账号 "
+                + accountName(r.optLong("account_id")) + "。现在记账吗？")
+            .setPositiveButton("记账", (d, w) -> {
+                postRecurring(r); save(); render();
+                confirmRecurringQueue(queue, idx + 1);
+            })
+            .setNegativeButton("本月跳过", (d, w) -> {
+                try { r.put("last_posted_ym", currentYm()); } catch (Exception e) {}
+                save(); render();
+                confirmRecurringQueue(queue, idx + 1);
+            })
+            .setNeutralButton("稍后再说", (d, w) ->
+                confirmRecurringQueue(queue, idx + 1))
+            .create());
     }
 
     // ---------- 账号 ----------
@@ -1567,7 +1862,8 @@ public class MainActivity extends Activity {
         LinearLayout c = card();
         c.addView(sectionTitle("备份与迁移"));
         TextView desc = tv("JSON 备份与 Muse 空间「记账本」格式完全相同（format_version=1），"
-            + "空间导出的文件可直接导入本 App，本 App 导出的也能导回空间，换软件不丢账。",
+            + "空间导出的文件可直接导入本 App，本 App 导出的也能导回空间，换软件不丢账。"
+            + "周期账单规则在备份里；账目照片文件存手机本地、不进 JSON，换机后照片不在、账目不受影响。",
             13, MUTED, false);
         desc.setLineSpacing(dp(4), 1f);
         c.addView(desc);
@@ -1650,12 +1946,15 @@ public class MainActivity extends Activity {
         o.put("accounts", accs);
         o.put("phones", phs);
         o.put("transactions", new JSONArray(txs().toString()));
+        o.put("recurring_bills", new JSONArray(recurring().toString()));
         o.put("notes", new JSONArray(Arrays.asList(
             "金额字段 *_cents 单位是分（整数），*_yuan 单位是元；以 cents 为准。",
             "accounts.kind：balance=余额账号；credit=信用账号（owed_cents 已欠，credit_limit_cents 额度，statement_day 账单日，repayment_day 还款日）。",
             "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费。",
             "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
             "phones.carrier（可选）：运营商（移动/联通/电信/广电/其他）；旧备份无此字段时按手机号段自动识别。",
+            "recurring_bills（可选）：周期账单规则（name/kind/account_id/amount_cents/day_of_month/category/auto=到期自动记账/enabled/last_posted_ym=上次已记月份防重复）；旧备份无此字段按无周期账单处理。",
+            "transactions.attachment（可选）：账目照片文件名，照片文件存在 App 私有目录、不进 JSON 备份；换机导入后照片不在，账目本身不受影响。",
             "账号和手机号的余额/欠款是导出时的当前值，导入时直接采用。")));
         return o.toString(2);
     }
@@ -1687,7 +1986,16 @@ public class MainActivity extends Activity {
         if (res != RESULT_OK || d == null || d.getData() == null) return;
         Uri uri = d.getData();
         try {
-            if (req == REQ_EXPORT_JSON || req == REQ_EXPORT_CSV) {
+            if (req == REQ_PHOTO) {
+                String fn = savePhotoCopy(uri);
+                if (fn == null) { toast("照片保存失败"); return; }
+                if (photoTargetTx != null) {
+                    photoTargetTx.put("attachment", fn);
+                    save(); render();
+                } else pendingPhoto = fn;
+                refreshPhotoPreview(fn);
+                toast("照片已添加");
+            } else if (req == REQ_EXPORT_JSON || req == REQ_EXPORT_CSV) {
                 String text = req == REQ_EXPORT_JSON ? exportJson() : exportCsv();
                 try (OutputStream o = getContentResolver().openOutputStream(uri)) {
                     o.write(text.getBytes(StandardCharsets.UTF_8));
@@ -1709,14 +2017,21 @@ public class MainActivity extends Activity {
                 styleDialog(new AlertDialog.Builder(this).setTitle("导入备份？")
                     .setMessage("将覆盖现有数据：账号 " + o.optJSONArray("accounts").length()
                         + " 个，手机号 " + o.optJSONArray("phones").length()
-                        + " 个，账目 " + o.optJSONArray("transactions").length() + " 笔")
+                        + " 个，账目 " + o.optJSONArray("transactions").length() + " 笔"
+                        + (o.optJSONArray("recurring_bills") == null ? ""
+                            : "，周期账单 " + o.optJSONArray("recurring_bills").length() + " 个")
+                        + "\n账目照片文件不在备份里，导入后照片不显示，账目不受影响")
                     .setPositiveButton("覆盖导入", (dlg, w) -> {
                         try {
                             JSONObject nd = new JSONObject();
                             nd.put("accounts", o.optJSONArray("accounts"));
                             nd.put("phones", o.optJSONArray("phones"));
                             nd.put("transactions", o.optJSONArray("transactions"));
-                            data = nd; save(); render(); toast("导入成功");
+                            nd.put("recurring_bills",
+                                o.optJSONArray("recurring_bills") == null
+                                    ? new JSONArray() : o.optJSONArray("recurring_bills"));
+                            data = nd; recurringChecked = false;
+                            save(); render(); toast("导入成功");
                         } catch (Exception e) { toast("导入失败"); }
                     }).setNegativeButton("取消", null).create());
             }
@@ -1792,7 +2107,7 @@ public class MainActivity extends Activity {
         Collections.sort(r, (x, y) -> {
             boolean ax = x.optBoolean("archived"), ay = y.optBoolean("archived");
             if (ax != ay) return ax ? 1 : -1;
-            int d = Long.compare(accountAmount(y), accountAmount(x));
+            int d = Long.compare(accountNet(y), accountNet(x));
             return d != 0 ? d : x.optString("name").compareTo(y.optString("name"));
         });
         return r;
@@ -1881,6 +2196,7 @@ public class MainActivity extends Activity {
         box.addView(fieldLabel("日期（北京时间）")); box.addView(date);
         final Spinner fKind = kindSp, fAcc = accSp, fTo = toSp, fPhone = phoneSp;
         final CheckBox fFree = freeCb;
+        addPhotoSection(box, t);
         AlertDialog[] holder = new AlertDialog[1];
         Button del = ghostBtn("删除这笔账", v -> styleDialog(new AlertDialog.Builder(this)
             .setTitle("删除这笔账？").setMessage("余额/欠款/话费影响会撤销，删除后可撤销恢复")
@@ -1943,6 +2259,115 @@ public class MainActivity extends Activity {
             }).setNegativeButton("取消", null).create();
         holder[0] = dlg;
         styleDialog(dlg);
+    }
+
+    // ---------- 账目照片附件（存应用私有目录，不进 JSON 备份） ----------
+    File attachmentsDir() {
+        File dir = new File(getFilesDir(), "attachments");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+    /** 选图后复制进私有目录并压缩到最长边 1600px，返回文件名 */
+    String savePhotoCopy(Uri uri) {
+        try {
+            byte[] raw = readAll(getContentResolver().openInputStream(uri));
+            Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+            String fn = "tx_" + System.currentTimeMillis() + ".jpg";
+            File out = new File(attachmentsDir(), fn);
+            try (FileOutputStream o = new FileOutputStream(out)) {
+                if (bmp == null) { o.write(raw); }
+                else {
+                    int max = Math.max(bmp.getWidth(), bmp.getHeight());
+                    if (max > 1600) {
+                        float k = 1600f / max;
+                        bmp = Bitmap.createScaledBitmap(bmp,
+                            Math.round(bmp.getWidth() * k),
+                            Math.round(bmp.getHeight() * k), true);
+                    }
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 85, o);
+                }
+            }
+            return fn;
+        } catch (Exception e) { return null; }
+    }
+    Bitmap loadPhoto(String fn) {
+        if (fn == null || fn.isEmpty()) return null;
+        File f = new File(attachmentsDir(), fn);
+        if (!f.exists()) return null;
+        BitmapFactory.Options opt = new BitmapFactory.Options();
+        opt.inSampleSize = 2;
+        return BitmapFactory.decodeFile(f.getAbsolutePath(), opt);
+    }
+    void pickPhoto(JSONObject targetTx) {
+        photoTargetTx = targetTx;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, REQ_PHOTO);
+    }
+    void refreshPhotoPreview(String fn) {
+        if (photoPreview == null) return;
+        Bitmap bmp = loadPhoto(fn);
+        if (bmp != null) {
+            photoPreview.setImageBitmap(bmp);
+            photoPreview.setVisibility(View.VISIBLE);
+            if (photoHint != null) photoHint.setText("📷 已附照片，点图看大图");
+        } else if (photoHint != null) {
+            photoHint.setText(fn == null || fn.isEmpty()
+                ? "还没有照片" : "照片文件不在这台手机（备份不含照片）");
+        }
+    }
+    /** 照片区块：预览图 + 添加/更换/删除按钮，targetTx 为空表示新记账 */
+    void addPhotoSection(LinearLayout box, JSONObject targetTx) {
+        String fn = targetTx == null ? pendingPhoto : targetTx.optString("attachment");
+        box.addView(fieldLabel("照片附件（小票/发票，存手机本地）"));
+        photoHint = tv("", 12, MUTED, false);
+        box.addView(photoHint);
+        photoPreview = new ImageView(this);
+        photoPreview.setAdjustViewBounds(true);
+        photoPreview.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photoPreview.setBackground(round(BG, 12, LINE));
+        LinearLayout.LayoutParams iplp = new LinearLayout.LayoutParams(-1, dp(180));
+        iplp.topMargin = dp(6); iplp.bottomMargin = dp(6);
+        photoPreview.setLayoutParams(iplp);
+        photoPreview.setVisibility(View.GONE);
+        photoPreview.setOnClickListener(v -> {
+            String cur = targetTx == null ? pendingPhoto : targetTx.optString("attachment");
+            Bitmap bmp = loadPhoto(cur);
+            if (bmp == null) return;
+            ImageView big = new ImageView(this);
+            big.setImageBitmap(bmp);
+            big.setAdjustViewBounds(true);
+            styleDialog(new AlertDialog.Builder(this).setTitle("账目照片")
+                .setView(big).setPositiveButton("关闭", null).create());
+        });
+        box.addView(photoPreview);
+        LinearLayout row = new LinearLayout(this);
+        Button pick = smallBtn(fn == null || fn.isEmpty() ? "添加照片" : "更换照片",
+            false, v -> pickPhoto(targetTx));
+        row.addView(pick);
+        Button del = smallBtn("删除照片", false, v -> {
+            try {
+                if (targetTx != null) {
+                    String old = targetTx.optString("attachment");
+                    targetTx.remove("attachment");
+                    if (!old.isEmpty()) new File(attachmentsDir(), old).delete();
+                    save(); render();
+                } else {
+                    if (pendingPhoto != null)
+                        new File(attachmentsDir(), pendingPhoto).delete();
+                    pendingPhoto = null;
+                }
+            } catch (Exception e) {}
+            if (photoPreview != null) photoPreview.setVisibility(View.GONE);
+            refreshPhotoPreview(null);
+            toast("照片已删除");
+        });
+        del.setTextColor(RED);
+        ((LinearLayout.LayoutParams) del.getLayoutParams()).rightMargin = 0;
+        row.addView(del);
+        box.addView(row);
+        refreshPhotoPreview(fn);
     }
 
     // ---------- 对话框 ----------
@@ -2010,13 +2435,24 @@ public class MainActivity extends Activity {
         box.addView(fieldLabel("类型")); box.addView(kindSp);
         box.addView(fieldLabel("账号（余额扣减 / 信用加欠款）")); box.addView(accSp);
         box.addView(amt); box.addView(cat); box.addView(note);
-        styleDialog(new AlertDialog.Builder(this).setTitle("记一笔").setView(box)
+        pendingPhoto = null;
+        addPhotoSection(box, null);
+        ScrollView txSv = new ScrollView(this); txSv.addView(box);
+        styleDialog(new AlertDialog.Builder(this).setTitle("记一笔").setView(txSv)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
                 addTx(kindSp.getSelectedItemPosition() == 0 ? "expense" : "income",
                     accs.get(accSp.getSelectedItemPosition()).optLong("id"), null, phoneId,
                     cents, cat.getText().toString(), note.getText().toString());
+                if (pendingPhoto != null && txs().length() > 0) {
+                    try {
+                        txs().optJSONObject(txs().length() - 1)
+                            .put("attachment", pendingPhoto);
+                        save(); render();
+                    } catch (Exception e) {}
+                    pendingPhoto = null;
+                }
             }).setNegativeButton("取消", null).create());
     }
     void dialogRepay() {
