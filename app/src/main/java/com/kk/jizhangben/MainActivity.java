@@ -616,16 +616,10 @@ public class MainActivity extends Activity {
         LinearLayout ac = card();
         ac.addView(sectionTitle("账号"));
         boolean anyAcc = false;
-        for (int i = 0; i < accounts().length(); i++) {
-            JSONObject a = accounts().optJSONObject(i);
-            if (a.optBoolean("archived")) continue;
-            if (anyAcc) ac.addView(divider());
-            View arow = accountRow(a);
-            arow.setOnClickListener(v -> dialogAccount(a));
-            ac.addView(arow);
-            anyAcc = true;
-        }
+        for (int i = 0; i < accounts().length(); i++)
+            if (!accounts().optJSONObject(i).optBoolean("archived")) anyAcc = true;
         if (!anyAcc) ac.addView(emptyState("▦", "还没有账号\n去「账号」页一键添加常用账号"));
+        else addGroupedAccounts(ac, false, "home");
         content.addView(ac);
         // 话费
         LinearLayout pc = card();
@@ -713,6 +707,138 @@ public class MainActivity extends Activity {
         if (credit && a.optLong("credit_limit_cents") > 0)
             r.addView(progress(a.optLong("owed_cents"), a.optLong("credit_limit_cents")));
         return r;
+    }
+
+    // ---------- 分组折叠（账号按类型 / 手机号按运营商） ----------
+    boolean groupOpen(String page, String group, boolean def) {
+        android.content.SharedPreferences sp = getSharedPreferences("meta", MODE_PRIVATE);
+        String k = "grp_" + page + "_" + group;
+        return sp.contains(k) ? sp.getBoolean(k, def) : def;
+    }
+    void toggleGroup(String page, String group, boolean open) {
+        getSharedPreferences("meta", MODE_PRIVATE).edit()
+            .putBoolean("grp_" + page + "_" + group, open).apply();
+        render();
+    }
+    View groupHeader(String title, int count, String total, int totalColor,
+                     boolean open, View.OnClickListener l) {
+        LinearLayout h = new LinearLayout(this);
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        h.setPadding(dp(2), dp(12), dp(2), dp(12));
+        TextView chev = tv(open ? "▾" : "▸", 15, PRIMARY, true);
+        chev.setPadding(0, 0, dp(8), 0);
+        h.addView(chev);
+        TextView t = tv(title, 15, TEXT, true);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        h.addView(t);
+        TextView cnt = chip(count + " 个", CHIP, PRIMARY);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.leftMargin = dp(8);
+        cnt.setLayoutParams(clp);
+        h.addView(cnt);
+        h.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        TextView tot = tv(total, 15, totalColor, true);
+        tot.setSingleLine(true);
+        tot.setPadding(dp(8), 0, 0, 0);
+        h.addView(tot);
+        h.setOnClickListener(l);
+        return h;
+    }
+    String accountGroup(JSONObject a) {
+        if (a.optBoolean("archived")) return "已归档";
+        String st = a.optString("subtype").trim();
+        if (!st.isEmpty()) return st;
+        String name = a.optString("name");
+        for (String k : new String[]{"花呗","白条","信用卡","微信","支付宝","储蓄卡","现金","银行卡"})
+            if (name.contains(k)) return k;
+        return "credit".equals(a.optString("kind")) ? "其他信用" : "其他余额";
+    }
+    int groupOrder(String g) {
+        String[] order = {"微信","支付宝","储蓄卡","银行卡","现金","其他余额",
+            "花呗","白条","信用卡","其他信用","已归档"};
+        for (int i = 0; i < order.length; i++) if (order[i].equals(g)) return i;
+        return 50;
+    }
+    void addGroupedAccounts(LinearLayout card, boolean includeArchived, String page) {
+        LinkedHashMap<String, List<JSONObject>> groups = new LinkedHashMap<>();
+        for (int i = 0; i < accounts().length(); i++) {
+            JSONObject a = accounts().optJSONObject(i);
+            if (!includeArchived && a.optBoolean("archived")) continue;
+            groups.computeIfAbsent(accountGroup(a), k -> new ArrayList<>()).add(a);
+        }
+        List<String> keys = new ArrayList<>(groups.keySet());
+        Collections.sort(keys, (x, y) -> {
+            int d = groupOrder(x) - groupOrder(y);
+            return d != 0 ? d : x.compareTo(y);
+        });
+        boolean first = true;
+        for (String g : keys) {
+            List<JSONObject> list = groups.get(g);
+            if (!first) card.addView(divider());
+            first = false;
+            long bal = 0, owed = 0;
+            for (JSONObject a : list) {
+                if ("credit".equals(a.optString("kind"))) owed += a.optLong("owed_cents");
+                else bal += a.optLong("balance_cents");
+            }
+            String total = "已归档".equals(g) ? "不计入总资产"
+                : owed > 0 && bal != 0 ? "余额 " + yuan(bal) + " · 已欠 " + yuan(owed)
+                : owed > 0 ? "已欠 " + yuan(owed) : yuan(bal);
+            int tc = owed > 0 && bal == 0 ? GREEN : "已归档".equals(g) ? MUTED : TEXT;
+            // 默认：单账号组展开，多账号组折叠（记住用户手动展开/收起）
+            boolean open = groupOpen(page, g, list.size() == 1);
+            card.addView(groupHeader(g, list.size(), total, tc, open,
+                v -> toggleGroup(page, g, !open)));
+            if (!open) continue;
+            for (int i = 0; i < list.size(); i++) {
+                JSONObject a = list.get(i);
+                if (i > 0) card.addView(divider());
+                View row = accountRow(a);
+                row.setPadding(dp(18), dp(7), 0, dp(7));
+                if (a.optBoolean("archived")) {
+                    row.setAlpha(0.45f);
+                    ((LinearLayout) row).addView(chip("已归档 · 不计入总资产", CHIP, MUTED));
+                }
+                row.setOnClickListener(v -> dialogAccount(a));
+                card.addView(row);
+            }
+        }
+    }
+    /** 按号段识别运营商（携号转网后可能不准，编辑里可手动改） */
+    String detectCarrier(String number) {
+        String n = number == null ? "" : number.replaceAll("[^0-9]", "");
+        if (n.length() < 3) return "";
+        String p3 = n.substring(0, 3);
+        if (p3.equals("192")) return "广电";
+        if (Arrays.asList("134","135","136","137","138","139","147","148","150","151","152",
+                "157","158","159","172","178","182","183","184","187","188","195","197","198")
+                .contains(p3)) return "移动";
+        if (Arrays.asList("130","131","132","145","146","155","156","166","167","171","175",
+                "176","185","186","196").contains(p3)) return "联通";
+        if (Arrays.asList("133","149","153","162","173","174","177","180","181","189","190",
+                "191","193","199").contains(p3)) return "电信";
+        if (p3.equals("170") && n.length() >= 4) {
+            char c = n.charAt(3);
+            if (c >= '0' && c <= '2') return "电信";
+            if (c >= '3' && c <= '6') return "移动";
+            return "联通";
+        }
+        if (p3.equals("165")) return "联通";
+        return "";
+    }
+    String phoneCarrier(JSONObject p) {
+        String c = p.optString("carrier").trim();
+        for (String k : new String[]{"移动","联通","电信","广电"})
+            if (c.contains(k)) return k;
+        if (!c.isEmpty()) return c;
+        String d = detectCarrier(p.optString("number"));
+        return d.isEmpty() ? "其他运营商" : d;
+    }
+    int carrierOrder(String c) {
+        String[] order = {"移动","联通","电信","广电"};
+        for (int i = 0; i < order.length; i++) if (order[i].equals(c)) return i;
+        return 50;
     }
 
     // ---------- 账目 ----------
@@ -943,20 +1069,10 @@ public class MainActivity extends Activity {
         content.addView(ghostBtn("＋ 添加账号", v -> dialogAccount(null)));
         LinearLayout c = card();
         c.addView(sectionTitle("我的账号"));
-        c.addView(tv("点一个账号可编辑全部信息、归档或删除", 12, FAINT, false));
+        c.addView(tv("同类账号已折叠分组，点组标题展开/收起；点账号可编辑、归档或删除", 12, FAINT, false));
         if (accounts().length() == 0)
             c.addView(emptyState("▦", "还没有账号\n一键补齐微信/支付宝/储蓄卡/花呗/白条/信用卡"));
-        for (int i = 0; i < accounts().length(); i++) {
-            JSONObject a = accounts().optJSONObject(i);
-            if (i > 0) c.addView(divider());
-            View row = accountRow(a);
-            if (a.optBoolean("archived")) {
-                row.setAlpha(0.45f);
-                ((LinearLayout) row).addView(chip("已归档 · 不计入总资产", CHIP, MUTED));
-            }
-            row.setOnClickListener(v -> dialogAccount(a));
-            c.addView(row);
-        }
+        else addGroupedAccounts(c, true, "accounts");
         content.addView(c);
     }
     void addCommon() {
@@ -998,8 +1114,32 @@ public class MainActivity extends Activity {
             c.addView(emptyState("☎", "还没有手机号\n添加后可记话费余额、月租和每月扣费"));
             content.addView(c);
         }
+        LinkedHashMap<String, List<JSONObject>> pgroups = new LinkedHashMap<>();
         for (int i = 0; i < phones().length(); i++) {
             JSONObject p = phones().optJSONObject(i);
+            pgroups.computeIfAbsent(phoneCarrier(p), k -> new ArrayList<>()).add(p);
+        }
+        List<String> ckeys = new ArrayList<>(pgroups.keySet());
+        Collections.sort(ckeys, (x, y) -> {
+            int d = carrierOrder(x) - carrierOrder(y);
+            return d != 0 ? d : x.compareTo(y);
+        });
+        for (String carrier : ckeys) {
+            List<JSONObject> list = pgroups.get(carrier);
+            long balSum = 0;
+            for (JSONObject p : list) balSum += p.optLong("balance_cents");
+            boolean open = groupOpen("phones", carrier, list.size() == 1);
+            LinearLayout hc = card();
+            hc.setPadding(dp(18), dp(2), dp(18), dp(2));
+            hc.addView(groupHeader(carrier, list.size(),
+                "话费 " + yuan(balSum), TEXT, open,
+                v -> toggleGroup("phones", carrier, !open)));
+            content.addView(hc);
+            if (!open) continue;
+            for (JSONObject p : list) content.addView(phoneCard(p));
+        }
+    }
+    LinearLayout phoneCard(JSONObject p) {
             LinearLayout c = card();
             LinearLayout head = new LinearLayout(this);
             head.setGravity(Gravity.CENTER_VERTICAL);
@@ -1008,7 +1148,7 @@ public class MainActivity extends Activity {
             LinearLayout mid = new LinearLayout(this);
             mid.setOrientation(LinearLayout.VERTICAL);
             mid.addView(tv(phoneLabel(p.optLong("id")), 16, TEXT, true));
-            String meta = (p.optString("carrier").isEmpty() ? "" : p.optString("carrier") + "　")
+            String meta = phoneCarrier(p) + "　"
                 + "月租 " + yuan(p.optLong("monthly_fee_cents"))
                 + (p.isNull("billing_day") ? "" : "　每月 " + p.optInt("billing_day") + " 号扣费");
             TextView mt = tv(meta, 12, MUTED, false);
@@ -1084,8 +1224,7 @@ public class MainActivity extends Activity {
             ((LinearLayout.LayoutParams) b3.getLayoutParams()).rightMargin = 0;
             row.addView(b3);
             c.addView(row);
-            content.addView(c);
-        }
+            return c;
     }
 
     // ---------- 备份 ----------
@@ -1180,6 +1319,7 @@ public class MainActivity extends Activity {
             "accounts.kind：balance=余额账号；credit=信用账号（owed_cents 已欠，credit_limit_cents 额度，statement_day 账单日，repayment_day 还款日）。",
             "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费。",
             "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
+            "phones.carrier（可选）：运营商（移动/联通/电信/广电/其他）；旧备份无此字段时按手机号段自动识别。",
             "账号和手机号的余额/欠款是导出时的当前值，导入时直接采用。")));
         return o.toString(2);
     }
@@ -1636,7 +1776,15 @@ public class MainActivity extends Activity {
         LinearLayout box = formBox();
         EditText number = input("手机号", isNew ? "" : existing.optString("number"), false);
         EditText label = input("备注名（如 我的/妈）", isNew ? "" : existing.optString("label"), false);
-        EditText carrier = input("运营商（移动/联通/电信）", isNew ? "" : existing.optString("carrier"), false);
+        List<String> carrierOpts = Arrays.asList("自动识别（按号段）","移动","联通","电信","广电","其他");
+        int carrierSel = 0;
+        if (!isNew) {
+            String cur = existing.optString("carrier").trim();
+            for (int i = 1; i < carrierOpts.size(); i++)
+                if (carrierOpts.get(i).equals(cur)) carrierSel = i;
+            if (!cur.isEmpty() && carrierSel == 0) carrierSel = carrierOpts.size() - 1;
+        }
+        Spinner carrier = spinner(carrierOpts, carrierSel);
         EditText bal = input("当前话费余额（元）", isNew ? "0"
             : String.format(Locale.US, "%.2f", existing.optLong("balance_cents") / 100.0), true);
         EditText fee = input("自定义月租（元）", isNew ? "0"
@@ -1665,7 +1813,9 @@ public class MainActivity extends Activity {
                     if (isNew) { p.put("id", nextId(phones())); p.put("note", ""); }
                     p.put("number", number.getText().toString());
                     p.put("label", label.getText().toString());
-                    p.put("carrier", carrier.getText().toString());
+                    String carrierSelText = carrierOpts.get(carrier.getSelectedItemPosition());
+                    p.put("carrier", carrierSelText.startsWith("自动识别")
+                        ? detectCarrier(number.getText().toString()) : carrierSelText);
                     long bc = parseCents(bal.getText().toString());
                     if (bc == Long.MIN_VALUE) { toast("话费余额不对，未保存"); return; }
                     p.put("balance_cents", bc);
