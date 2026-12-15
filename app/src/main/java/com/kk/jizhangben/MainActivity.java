@@ -125,31 +125,278 @@ public class MainActivity extends Activity {
             navBar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
         }
         root.addView(navBar);
-        setContentView(root);
-        render();
+        // 全屏锁屏层盖在内容之上（不用 AlertDialog，避免与指纹框/键盘叠弹抢焦点）
+        FrameLayout shell = new FrameLayout(this);
+        shell.addView(root, new FrameLayout.LayoutParams(-1, -1));
+        lockOverlay = buildLockOverlay();
+        shell.addView(lockOverlay, new FrameLayout.LayoutParams(-1, -1));
+        long bg0 = prefs().getLong("bg_at", 0);
+        boolean lockedAtStart = pinSet() && (!unlocked || (bg0 > 0
+            && System.currentTimeMillis() - bg0 > 10 * 60_000));
+        if (lockedAtStart) {
+            unlocked = false;
+            lockVisible = true;
+            lockAuthRequired = true;
+            lockOverlay.setVisibility(View.VISIBLE);
+            root.setVisibility(View.INVISIBLE);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        setContentView(shell);
+        if (!lockedAtStart) render(); // 锁定时不渲染账目，解锁后才 render
         if (prefs().getBoolean("notify_on", false)) ReminderReceiver.schedule(this);
-        // 锁定只在 onResume 处理，避免 onCreate+onResume 各弹一次指纹
-        if (unlocked || prefs().getString("pin_hash", "").isEmpty()) checkRecurring();
+        // 是否锁定统一在 onResume 判定，onCreate 不弹指纹，避免冷启动弹两次
     }
+    // unlocked 跨 Activity 重建保留会话；其余锁状态用实例字段，
+    // 避免静态标记在重建后残留 true 导致锁屏再也弹不出来/内容裸露
     static boolean unlocked = false;
-    static boolean lockShowing = false;      // 锁对话框已在显示，防重复弹
-    static boolean biometricShowing = false; // 指纹框已在显示，防重复弹
+    View lockOverlay;
+    LinearLayout lockCard, lockDots;
+    TextView lockError, lockBioBtn;
+    String lockPinBuf = "";
+    boolean lockAuthRequired = false;
+    boolean lockVisible = false;
+    boolean biometricShowing = false;
+    boolean bioAutoPrompted = false; // 本次锁定只自动弹一次指纹，之后手动点
+    android.os.CancellationSignal bioCancel;
+    final android.os.Handler lockHandler =
+        new android.os.Handler(android.os.Looper.getMainLooper());
+    final Runnable bioAutoRunnable = () -> promptBiometric(true);
+
+    boolean pinSet() { return !prefs().getString("pin_hash", "").isEmpty(); }
+    boolean bioEnabled() {
+        return prefs().getBoolean("fingerprint_on", false) && biometricAvailable();
+    }
+
+    View buildLockOverlay() {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setVerticalScrollBarEnabled(false);
+        // 全屏不透明蓝灰渐变：账目内容完全遮住，不透光
+        sv.setBackground(grad(PRIMARY_D, PRIMARY_L, 0));
+        sv.setVisibility(View.GONE);
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setGravity(Gravity.CENTER);
+        outer.setPadding(dp(24), dp(32), dp(24), dp(32));
+        lockCard = new LinearLayout(this);
+        lockCard.setOrientation(LinearLayout.VERTICAL);
+        lockCard.setGravity(Gravity.CENTER_HORIZONTAL);
+        lockCard.setBackground(round(CARD, 24, 0));
+        lockCard.setElevation(dp(8));
+        lockCard.setPadding(dp(24), dp(28), dp(24), dp(20));
+        // 应用图标
+        ImageView appIcon = new ImageView(this);
+        try { appIcon.setImageDrawable(getPackageManager()
+            .getApplicationIcon(getPackageName())); } catch (Throwable ignored) {}
+        cardAddIcon(appIcon);
+        TextView title = tv("记账本", 22, TEXT, true);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, dp(12), 0, 0);
+        lockCard.addView(title);
+        TextView sub = tv("已锁定 · 验证指纹或输入密码", 13, MUTED, false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(0, dp(6), 0, dp(18));
+        lockCard.addView(sub);
+        // 圆点密码指示（最多 6 位）
+        lockDots = new LinearLayout(this);
+        lockDots.setOrientation(LinearLayout.HORIZONTAL);
+        lockDots.setGravity(Gravity.CENTER);
+        for (int i = 0; i < 6; i++) {
+            TextView dot = tv("○", 20, FAINT, false);
+            dot.setGravity(Gravity.CENTER);
+            lockDots.addView(dot, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        }
+        lockCard.addView(lockDots);
+        lockError = tv("", 13, RED, false);
+        lockError.setGravity(Gravity.CENTER);
+        lockError.setMinHeight(dp(20));
+        lockError.setPadding(0, dp(8), 0, dp(6));
+        lockCard.addView(lockError);
+        // 自绘数字键盘：不用系统键盘，不遮挡、不抢指纹框
+        String[][] keys = {{"1","2","3"},{"4","5","6"},{"7","8","9"},
+            {"指纹","0","⌫"}};
+        for (String[] rowKeys : keys) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER);
+            for (String k : rowKeys) {
+                TextView key = tv(k, k.length() > 1 ? 15 : 24,
+                    k.equals("指纹") ? PRIMARY : TEXT, k.equals("指纹"));
+                key.setGravity(Gravity.CENTER);
+                key.setBackground(round(k.equals("指纹") ? CHIP : BG, 18, LINE));
+                key.setOnClickListener(v -> onLockKey(k));
+                LinearLayout.LayoutParams klp =
+                    new LinearLayout.LayoutParams(0, dp(58), 1);
+                klp.setMargins(dp(5), dp(5), dp(5), dp(5));
+                row.addView(key, klp);
+                if (k.equals("指纹")) lockBioBtn = key;
+            }
+            lockCard.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        TextView hint = tv("输满自动解锁（4-6 位）", 12, FAINT, false);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, dp(10), 0, 0);
+        lockCard.addView(hint);
+        outer.addView(lockCard, new LinearLayout.LayoutParams(-1, -2));
+        sv.addView(outer, new FrameLayout.LayoutParams(-1, -1));
+        sv.setOnTouchListener((v, e) -> true); // 吞触摸，底下内容不可点
+        return sv;
+    }
+    void cardAddIcon(ImageView iv) {
+        lockCard.addView(iv, new LinearLayout.LayoutParams(dp(64), dp(64)));
+    }
+    void refreshLockDots() {
+        for (int i = 0; i < lockDots.getChildCount(); i++) {
+            TextView dot = (TextView) lockDots.getChildAt(i);
+            boolean filled = i < lockPinBuf.length();
+            dot.setText(filled ? "●" : "○");
+            dot.setTextColor(filled ? PRIMARY : FAINT);
+        }
+    }
+    void onLockKey(String k) {
+        if (!lockVisible || !lockAuthRequired || biometricShowing) return;
+        if (k.equals("指纹")) { promptBiometric(false); return; }
+        if (System.currentTimeMillis() < prefs().getLong("pin_lock_until", 0)) {
+            updatePinLockout(); return;
+        }
+        if (k.equals("⌫")) {
+            if (!lockPinBuf.isEmpty())
+                lockPinBuf = lockPinBuf.substring(0, lockPinBuf.length() - 1);
+            lockError.setText("");
+            refreshLockDots();
+            return;
+        }
+        if (lockPinBuf.length() >= 6) return;
+        lockPinBuf += k;
+        lockError.setText("");
+        refreshLockDots();
+        // 4-6 位：够 4 位起每输一位自动校验，对了直接进；满 6 位不对才报错
+        if (lockPinBuf.length() >= 4
+                && pinHash(lockPinBuf).equals(prefs().getString("pin_hash", ""))) {
+            unlockSuccess();
+        } else if (lockPinBuf.length() == 6) {
+            tryPinUnlock();
+        }
+    }
+    void shakeLockCard() {
+        android.view.animation.TranslateAnimation shake =
+            new android.view.animation.TranslateAnimation(-14, 14, 0, 0);
+        shake.setDuration(55);
+        shake.setRepeatCount(5);
+        shake.setRepeatMode(android.view.animation.Animation.REVERSE);
+        lockCard.startAnimation(shake);
+    }
+
+    /** auth=true 需验证；auth=false 只是切后台时盖住防窥（最近任务预览） */
+    void showLock(boolean auth) {
+        if (!pinSet()) return;
+        boolean firstShow = !lockVisible;
+        lockVisible = true;
+        if (auth) lockAuthRequired = true;
+        lockBioBtn.setVisibility(bioEnabled() ? View.VISIBLE : View.INVISIBLE);
+        lockOverlay.setVisibility(View.VISIBLE);
+        root.setVisibility(View.INVISIBLE); // 内容不渲染在锁屏之下，杜绝透光/闪现
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (firstShow && auth) {
+            lockPinBuf = "";
+            lockError.setText("");
+            refreshLockDots();
+            bioAutoPrompted = false;
+            updatePinLockout();
+            if (bioEnabled()) {
+                lockHandler.removeCallbacks(bioAutoRunnable);
+                lockHandler.postDelayed(bioAutoRunnable, 400);
+            }
+        }
+    }
+    void hideLock() {
+        lockVisible = false;
+        lockAuthRequired = false;
+        lockHandler.removeCallbacks(bioAutoRunnable);
+        lockPinBuf = "";
+        if (lockDots != null) refreshLockDots();
+        lockError.setText("");
+        lockOverlay.setVisibility(View.GONE);
+        root.setVisibility(View.VISIBLE);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+    void unlockSuccess() {
+        unlocked = true;
+        prefs().edit().putLong("bg_at", 0)
+            .putInt("pin_fails", 0).putLong("pin_lock_until", 0).apply();
+        hideLock();
+        render();
+        checkRecurring();
+    }
+    void updatePinLockout() {
+        long remain = prefs().getLong("pin_lock_until", 0)
+            - System.currentTimeMillis();
+        if (remain > 0) {
+            lockError.setText("密码输错多次，请 " + (remain / 1000 + 1)
+                + " 秒后再试（指纹仍可用）");
+            lockHandler.postDelayed(() -> { if (lockVisible) updatePinLockout(); },
+                Math.min(remain + 100, 1000));
+        }
+    }
+    void tryPinUnlock() {
+        if (!lockVisible || !lockAuthRequired) return;
+        if (pinHash(lockPinBuf).equals(prefs().getString("pin_hash", ""))) {
+            unlockSuccess(); return;
+        }
+        int fails = prefs().getInt("pin_fails", 0) + 1;
+        android.content.SharedPreferences.Editor ed =
+            prefs().edit().putInt("pin_fails", fails);
+        if (fails >= 5) {
+            ed.putInt("pin_fails", 0)
+              .putLong("pin_lock_until", System.currentTimeMillis() + 30_000);
+        }
+        ed.apply();
+        lockPinBuf = "";
+        refreshLockDots();
+        shakeLockCard();
+        lockError.setText(fails >= 5 ? "密码输错多次，请 30 秒后再试"
+            : "密码不对，还可试 " + (5 - fails) + " 次");
+        updatePinLockout();
+    }
+
     @Override protected void onResume() {
         super.onResume();
-        if (prefs().getString("pin_hash", "").isEmpty()) return;
-        if (lockShowing || biometricShowing) return; // 正在解锁中，别再弹一次
-        long bg = prefs().getLong("bg_at", 0);
-        if (!unlocked || (bg > 0 && System.currentTimeMillis() - bg > 10 * 60_000)) {
-            unlocked = false;
-            maybeLock();
+        if (!pinSet()) {
+            if (lockVisible) hideLock();
+            unlocked = true;
+            checkRecurring();
+            return;
         }
-        if (unlocked) checkRecurring();
+        long bg = prefs().getLong("bg_at", 0);
+        boolean needAuth = !unlocked || (bg > 0
+            && System.currentTimeMillis() - bg > 10 * 60_000);
+        if (needAuth) {
+            unlocked = false;
+            if (!lockVisible || !bioAutoPrompted && !biometricShowing) {
+                // 冷启动预盖的锁屏也要走一遍 showLock 触发自动指纹
+                boolean wasVisible = lockVisible;
+                lockVisible = false;
+                showLock(true);
+            }
+            // 已在等验证（含指纹框）不重复弹
+        } else {
+            if (lockVisible) hideLock(); // 只是防窥盖层，10 分钟内直接揭开
+            checkRecurring();
+        }
     }
     @Override protected void onPause() {
         super.onPause();
-        // 锁/指纹框弹出也会触发 onPause，那不算切后台，不记时间免得误触发重锁
-        if (!lockShowing && !biometricShowing)
+        if (!pinSet()) return;
+        if (unlocked && !biometricShowing)
             prefs().edit().putLong("bg_at", System.currentTimeMillis()).apply();
+        // 切后台立刻盖全屏锁屏页：最近任务预览只看到锁屏，看不到账目
+        if (!biometricShowing) showLock(lockAuthRequired);
+    }
+    @Override protected void onDestroy() {
+        lockHandler.removeCallbacksAndMessages(null);
+        if (bioCancel != null) { try { bioCancel.cancel(); } catch (Throwable ignored) {} }
+        biometricShowing = false;
+        super.onDestroy();
     }
     String pinHash(String pin) {
         try {
@@ -167,75 +414,78 @@ public class MainActivity extends Activity {
             android.hardware.biometrics.BiometricManager bm =
                 (android.hardware.biometrics.BiometricManager)
                     getSystemService(BIOMETRIC_SERVICE);
-            return bm != null && bm.canAuthenticate(
-                android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK)
-                == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS;
-        } catch (Exception e) { return false; }
+            if (bm == null) return false;
+            int r;
+            if (Build.VERSION.SDK_INT >= 30) {
+                r = bm.canAuthenticate(android.hardware.biometrics
+                    .BiometricManager.Authenticators.BIOMETRIC_WEAK);
+            } else {
+                // Authenticators/canAuthenticate(int) 是 API 30，28/29 用旧接口，
+                // 否则 NoClassDefFoundError（Error，catch Exception 接不住）直接崩
+                r = bm.canAuthenticate();
+            }
+            return r == android.hardware.biometrics
+                .BiometricManager.BIOMETRIC_SUCCESS;
+        } catch (Throwable e) { return false; }
     }
-    void promptBiometric(AlertDialog lockDialog) {
-        if (biometricShowing || unlocked) return; // 已在验/已解锁，不重复弹
-        if (!biometricAvailable()) { toast("这台手机没录指纹/面容，或系统不支持"); return; }
+    void promptBiometric(boolean auto) {
+        if (!lockVisible || biometricShowing || unlocked) return;
+        if (auto) {
+            if (bioAutoPrompted) return;
+            bioAutoPrompted = true;
+        }
+        if (!biometricAvailable()) {
+            lockBioBtn.setVisibility(View.GONE);
+            lockError.setText("这台手机没录指纹/面容，请输入密码");
+            return;
+        }
         biometricShowing = true;
+        bioCancel = new android.os.CancellationSignal();
         try {
-            android.hardware.biometrics.BiometricPrompt bp =
+            android.hardware.biometrics.BiometricPrompt.Builder bb =
                 new android.hardware.biometrics.BiometricPrompt.Builder(this)
                     .setTitle("指纹解锁记账本")
-                    .setSubtitle("验证指纹/面容，或点「用密码」输密码")
-                    .setNegativeButton("用密码", getMainExecutor(), (d, w) -> {})
-                    .build();
-            bp.authenticate(new android.os.CancellationSignal(), getMainExecutor(),
-                new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    .setSubtitle("验证指纹/面容，或点「用密码」")
+                    .setNegativeButton("用密码", getMainExecutor(), (d, w) -> {});
+            if (Build.VERSION.SDK_INT >= 30) bb.setAllowedAuthenticators(
+                android.hardware.biometrics.BiometricManager
+                    .Authenticators.BIOMETRIC_WEAK);
+            if (Build.VERSION.SDK_INT >= 29) bb.setConfirmationRequired(false);
+            bb.build().authenticate(bioCancel, getMainExecutor(),
+                new android.hardware.biometrics.BiometricPrompt
+                        .AuthenticationCallback() {
                     @Override public void onAuthenticationSucceeded(
-                            android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                            android.hardware.biometrics.BiometricPrompt
+                                .AuthenticationResult r) {
                         biometricShowing = false;
-                        unlocked = true;
-                        prefs().edit().putLong("bg_at", 0).apply();
-                        if (lockDialog != null) lockDialog.dismiss();
-                        checkRecurring();
+                        if (isDestroyed() || isFinishing()) return;
+                        unlockSuccess();
                     }
-                    @Override public void onAuthenticationError(int code, CharSequence msg) {
+                    @Override public void onAuthenticationFailed() {
+                        // 单次没认出来，指纹框还在，页内提示即可不弹 Toast
+                        if (!isDestroyed()) lockError.setText("没认出来，再试一次");
+                    }
+                    @Override public void onAuthenticationError(int code,
+                            CharSequence msg) {
                         biometricShowing = false;
-                        // 失败/取消不锁死，密码框还在，可输密码或再点指纹
-                        if (code != android.hardware.biometrics.BiometricPrompt
-                                .BIOMETRIC_ERROR_USER_CANCELED
-                            && code != 13) // 13 = 点了「用密码」负按钮
-                            toast("指纹验证没通过，可输密码解锁");
+                        if (isDestroyed() || isFinishing() || !lockVisible) return;
+                        // 5=系统取消 10=用户取消 13=点了「用密码」：安静回退密码
+                        if (code == 5 || code == 10 || code == 13) {
+                            lockError.setText("");
+                        } else if (code == 7 || code == 9) {
+                            lockError.setText("指纹尝试太多次已被系统锁定，请输入密码");
+                        } else if (code == 11 || code == 12) {
+                            lockBioBtn.setVisibility(View.GONE);
+                            lockError.setText("没有可用的指纹/面容，请输入密码");
+                        } else {
+                            lockError.setText("指纹验证没通过，请输入密码");
+                        }
                     }
                 });
-        } catch (Exception e) { biometricShowing = false; toast("指纹不可用，可输密码解锁"); }
-    }
-    void maybeLock() {
-        String hash = prefs().getString("pin_hash", "");
-        if (hash.isEmpty() || unlocked || lockShowing) return;
-        lockShowing = true;
-        EditText pin = input("输入 4-6 位密码", "", true);
-        pin.setInputType(InputType.TYPE_CLASS_NUMBER
-            | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        pin.setGravity(Gravity.CENTER);
-        boolean useBio = prefs().getBoolean("fingerprint_on", false) && biometricAvailable();
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-            .setTitle("🔒 记账本已锁定").setView(pin)
-            .setCancelable(false)
-            .setPositiveButton("解锁", null);
-        if (useBio) b.setNeutralButton("指纹解锁", null);
-        AlertDialog d = b.create();
-        d.setOnDismissListener(x -> lockShowing = false);
-        d.setOnShowListener(x -> {
-            d.getButton(AlertDialog.BUTTON_POSITIVE)
-                .setOnClickListener(v -> {
-                    if (pinHash(pin.getText().toString()).equals(hash)) {
-                        unlocked = true;
-                        prefs().edit().putLong("bg_at", 0).apply();
-                        d.dismiss(); checkRecurring();
-                    } else { toast("密码不对"); pin.setText(""); }
-                });
-            if (useBio) {
-                d.getButton(AlertDialog.BUTTON_NEUTRAL)
-                    .setOnClickListener(v -> promptBiometric(d));
-                promptBiometric(d); // 打开先弹指纹，失败自动回退密码框
-            }
-        });
-        d.show();
+        } catch (Throwable e) {
+            biometricShowing = false;
+            lockError.setText("指纹不可用，请输入密码");
+        }
     }
 
     int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density + 0.5f); }
