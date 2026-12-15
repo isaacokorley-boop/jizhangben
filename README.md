@@ -13,6 +13,12 @@
 - 还款：从余额账号还到信用账号
 - 手机号：多个号码，话费余额、自定义月租、扣费日；充值选付款账号自动记支出，也可勾「免费活动充值」（运营商赠送，只加话费余额、不记支出、不扣账号，累计充值里单独标其中免费活动）；每月实际扣费单独记录，历史充值/扣费和累计可查，话费不够扣月租提醒
 - 备份：JSON 全量导出/导入（系统文件选择器）、CSV 账目导出
+- 分组折叠与排序：账号按类型、手机号按运营商分组折叠（首页话费也折叠）；组内与组间全部按余额/已欠/话费从大到小
+- 统计与预算：首页近 6 个月收支趋势图、本月支出分类占比 Top5、月预算进度（备份页设置）
+- 本地通知：备份页开启后每天约 9 点检查，还款前 3 天、话费不够扣前 2 天发系统通知（需授权通知权限，无联网）
+- 应用锁：4-6 位数字密码（备份页设置，哈希存储），打开/切后台超 1 分钟需解锁
+- 桌面小组件：净资产/总欠款/本月支出，长按桌面添加
+- 自动备份：可选开启，每次记账自动覆盖备份到「下载/记账本自动备份.json」（安卓 10+）
 
 ## 数据格式（与 Muse 空间「记账本」互通）
 导出 JSON 与空间版完全同一格式，可互相导入：
@@ -42,7 +48,9 @@ ANDROID_JAR=/path/to/android.jar BUILD_TOOLS=/path/to/build-tools ./build.sh
 ## 源码结构
 ```
 app/src/main/AndroidManifest.xml
-app/src/main/java/com/kk/jizhangben/MainActivity.java   # 全部逻辑（UI+数据+导入导出）
+app/src/main/java/com/kk/jizhangben/MainActivity.java   # 主逻辑（UI+数据+导入导出）
+app/src/main/java/com/kk/jizhangben/ReminderReceiver.java # 还款/话费本地通知
+app/src/main/java/com/kk/jizhangben/JizhangWidget.java    # 桌面小组件
 build.sh                                               # 手工编译脚本
 keystore/                                              # 签名（勿公开）
 ```

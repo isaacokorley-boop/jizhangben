@@ -125,6 +125,51 @@ public class MainActivity extends Activity {
         root.addView(navBar);
         setContentView(root);
         render();
+        if (prefs().getBoolean("notify_on", false)) ReminderReceiver.schedule(this);
+        maybeLock();
+    }
+    static boolean unlocked = false;
+    @Override protected void onResume() {
+        super.onResume();
+        if (prefs().getString("pin_hash", "").isEmpty()) return;
+        long bg = prefs().getLong("bg_at", 0);
+        if (!unlocked || (bg > 0 && System.currentTimeMillis() - bg > 60_000)) {
+            unlocked = false;
+            maybeLock();
+        }
+    }
+    @Override protected void onPause() {
+        super.onPause();
+        prefs().edit().putLong("bg_at", System.currentTimeMillis()).apply();
+    }
+    String pinHash(String pin) {
+        try {
+            java.security.MessageDigest md =
+                java.security.MessageDigest.getInstance("SHA-256");
+            byte[] h = md.digest(("jizhangben:" + pin).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : h) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+    void maybeLock() {
+        String hash = prefs().getString("pin_hash", "");
+        if (hash.isEmpty() || unlocked) return;
+        EditText pin = input("输入 4-6 位密码", "", true);
+        pin.setInputType(InputType.TYPE_CLASS_NUMBER
+            | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pin.setGravity(Gravity.CENTER);
+        AlertDialog d = new AlertDialog.Builder(this)
+            .setTitle("🔒 记账本已锁定").setView(pin)
+            .setCancelable(false)
+            .setPositiveButton("解锁", null).create();
+        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE)
+            .setOnClickListener(v -> {
+                if (pinHash(pin.getText().toString()).equals(hash)) {
+                    unlocked = true; d.dismiss();
+                } else { toast("密码不对"); pin.setText(""); }
+            }));
+        d.show();
     }
 
     int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density + 0.5f); }
@@ -333,6 +378,45 @@ public class MainActivity extends Activity {
         try (FileOutputStream o = new FileOutputStream(storeFile)) {
             o.write(data.toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) { toast("保存失败"); }
+        JizhangWidget.refreshAll(this);
+        if (prefs().getBoolean("auto_backup", false)) autoBackupDownloads();
+    }
+    android.content.SharedPreferences prefs() {
+        return getSharedPreferences("meta", MODE_PRIVATE);
+    }
+    /** 自动备份到下载目录（安卓10+ 免权限；覆盖同一文件） */
+    void autoBackupDownloads() {
+        if (Build.VERSION.SDK_INT < 29) return;
+        new Thread(() -> {
+            try {
+                String name = "记账本自动备份.json";
+                android.content.ContentResolver cr = getContentResolver();
+                Uri uri = null;
+                try (android.database.Cursor cur = cr.query(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        new String[]{android.provider.MediaStore.MediaColumns._ID},
+                        android.provider.MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                        new String[]{name}, null)) {
+                    if (cur != null && cur.moveToFirst())
+                        uri = ContentUris.withAppendedId(
+                            android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            cur.getLong(0));
+                }
+                if (uri == null) {
+                    ContentValues cv = new ContentValues();
+                    cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+                    cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                        "application/json");
+                    cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                        android.os.Environment.DIRECTORY_DOWNLOADS);
+                    uri = cr.insert(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                }
+                if (uri != null) try (OutputStream o = cr.openOutputStream(uri, "wt")) {
+                    o.write(exportJson().getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (Exception ignored) {}
+        }).start();
     }
     static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
@@ -612,6 +696,7 @@ public class MainActivity extends Activity {
             }
             content.addView(wc);
         }
+        content.addView(homeStatsCard(ms));
         // 账号
         LinearLayout ac = card();
         ac.addView(sectionTitle("账号"));
@@ -621,36 +706,55 @@ public class MainActivity extends Activity {
         if (!anyAcc) ac.addView(emptyState("▦", "还没有账号\n去「账号」页一键添加常用账号"));
         else addGroupedAccounts(ac, false, "home");
         content.addView(ac);
-        // 话费
+        // 话费：与话费页一致按运营商分组折叠，首页默认收起、状态单独记
         LinearLayout pc = card();
         pc.addView(sectionTitle("话费"));
         if (phones().length() == 0) pc.addView(emptyState("☎", "还没有手机号\n去「话费」页添加"));
-        for (int i = 0; i < phones().length(); i++) {
-            JSONObject p = phones().optJSONObject(i);
-            if (i > 0) pc.addView(divider());
-            boolean warn = p.optLong("monthly_fee_cents") > 0
-                && p.optLong("balance_cents") < p.optLong("monthly_fee_cents");
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(6), 0, dp(6));
-            row.addView(avatar(p.optString("label").isEmpty()
-                ? p.optString("number") : p.optString("label")));
-            LinearLayout mid = new LinearLayout(this);
-            mid.setOrientation(LinearLayout.VERTICAL);
-            TextView pl = tv(phoneLabel(p.optLong("id")), 15, TEXT, true);
-            pl.setSingleLine(true);
-            pl.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            mid.addView(pl);
-            TextView sub = tv(warn ? "⚠ 不够扣月租" : "月租 " + yuan(p.optLong("monthly_fee_cents")),
-                12, warn ? RED : MUTED, false);
-            sub.setPadding(0, dp(3), 0, 0);
-            mid.addView(sub);
-            row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
-            TextView bal = tv(yuan(p.optLong("balance_cents")), 16, warn ? RED : TEXT, true);
-            bal.setSingleLine(true);
-            bal.setPadding(dp(8), 0, 0, 0);
-            row.addView(bal);
-            pc.addView(row);
+        else {
+            boolean firstG = true;
+            for (Map.Entry<String, List<JSONObject>> e : groupedPhonesSorted().entrySet()) {
+                String carrier = e.getKey();
+                List<JSONObject> list = e.getValue();
+                if (!firstG) pc.addView(divider());
+                firstG = false;
+                long balSum = 0;
+                for (JSONObject ph : list) balSum += ph.optLong("balance_cents");
+                boolean open = groupOpen("home_phones", carrier, false);
+                pc.addView(groupHeader(carrier, list.size(),
+                    "话费 " + yuan(balSum), TEXT, open,
+                    v -> toggleGroup("home_phones", carrier, !open)));
+                if (!open) continue;
+                for (int i = 0; i < list.size(); i++) {
+                    JSONObject ph = list.get(i);
+                    if (i > 0) pc.addView(divider());
+                    boolean warn = ph.optLong("monthly_fee_cents") > 0
+                        && ph.optLong("balance_cents") < ph.optLong("monthly_fee_cents");
+                    LinearLayout row = new LinearLayout(this);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(18), dp(6), 0, dp(6));
+                    row.addView(avatar(ph.optString("label").isEmpty()
+                        ? ph.optString("number") : ph.optString("label")));
+                    LinearLayout mid = new LinearLayout(this);
+                    mid.setOrientation(LinearLayout.VERTICAL);
+                    TextView pl = tv(phoneLabel(ph.optLong("id")), 15, TEXT, true);
+                    pl.setSingleLine(true);
+                    pl.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    mid.addView(pl);
+                    TextView sub = tv(warn ? "⚠ 不够扣月租"
+                        : "月租 " + yuan(ph.optLong("monthly_fee_cents")),
+                        12, warn ? RED : MUTED, false);
+                    sub.setPadding(0, dp(3), 0, 0);
+                    mid.addView(sub);
+                    row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
+                    TextView bal = tv(yuan(ph.optLong("balance_cents")),
+                        16, warn ? RED : TEXT, true);
+                    bal.setSingleLine(true);
+                    bal.setPadding(dp(8), 0, 0, 0);
+                    row.addView(bal);
+                    row.setOnClickListener(v -> { tab = "phones"; render(); });
+                    pc.addView(row);
+                }
+            }
         }
         content.addView(pc);
     }
@@ -760,6 +864,47 @@ public class MainActivity extends Activity {
         for (int i = 0; i < order.length; i++) if (order[i].equals(g)) return i;
         return 50;
     }
+    /** 账号排序金额：余额类看余额，信用类看已欠 */
+    long accountAmount(JSONObject a) {
+        return "credit".equals(a.optString("kind"))
+            ? a.optLong("owed_cents") : a.optLong("balance_cents");
+    }
+    /** 全部按余额/已欠从大到小（同额按名称） */
+    void sortAccountsDesc(List<JSONObject> list) {
+        Collections.sort(list, (x, y) -> {
+            int d = Long.compare(accountAmount(y), accountAmount(x));
+            return d != 0 ? d : x.optString("name").compareTo(y.optString("name"));
+        });
+    }
+    void sortPhonesDesc(List<JSONObject> list) {
+        Collections.sort(list, (x, y) -> {
+            int d = Long.compare(y.optLong("balance_cents"), x.optLong("balance_cents"));
+            return d != 0 ? d : phoneLabel(x.optLong("id"))
+                .compareTo(phoneLabel(y.optLong("id")));
+        });
+    }
+    /** 手机号按运营商分组：组内话费降序，组间合计降序 */
+    LinkedHashMap<String, List<JSONObject>> groupedPhonesSorted() {
+        LinkedHashMap<String, List<JSONObject>> groups = new LinkedHashMap<>();
+        for (int i = 0; i < phones().length(); i++) {
+            JSONObject p = phones().optJSONObject(i);
+            groups.computeIfAbsent(phoneCarrier(p), k -> new ArrayList<>()).add(p);
+        }
+        for (List<JSONObject> l : groups.values()) sortPhonesDesc(l);
+        List<String> keys = new ArrayList<>(groups.keySet());
+        Collections.sort(keys, (x, y) -> {
+            long sx = 0, sy = 0;
+            for (JSONObject p : groups.get(x)) sx += p.optLong("balance_cents");
+            for (JSONObject p : groups.get(y)) sy += p.optLong("balance_cents");
+            int d = Long.compare(sy, sx);
+            if (d != 0) return d;
+            d = carrierOrder(x) - carrierOrder(y);
+            return d != 0 ? d : x.compareTo(y);
+        });
+        LinkedHashMap<String, List<JSONObject>> out = new LinkedHashMap<>();
+        for (String k : keys) out.put(k, groups.get(k));
+        return out;
+    }
     void addGroupedAccounts(LinearLayout card, boolean includeArchived, String page) {
         LinkedHashMap<String, List<JSONObject>> groups = new LinkedHashMap<>();
         for (int i = 0; i < accounts().length(); i++) {
@@ -767,9 +912,18 @@ public class MainActivity extends Activity {
             if (!includeArchived && a.optBoolean("archived")) continue;
             groups.computeIfAbsent(accountGroup(a), k -> new ArrayList<>()).add(a);
         }
+        for (List<JSONObject> l : groups.values()) sortAccountsDesc(l);
         List<String> keys = new ArrayList<>(groups.keySet());
+        // 组间按组内余额/已欠合计从大到小；已归档永远最后
         Collections.sort(keys, (x, y) -> {
-            int d = groupOrder(x) - groupOrder(y);
+            boolean ax = "已归档".equals(x), ay = "已归档".equals(y);
+            if (ax != ay) return ax ? 1 : -1;
+            long sx = 0, sy = 0;
+            for (JSONObject a : groups.get(x)) sx += accountAmount(a);
+            for (JSONObject a : groups.get(y)) sy += accountAmount(a);
+            int d = Long.compare(sy, sx);
+            if (d != 0) return d;
+            d = groupOrder(x) - groupOrder(y);
             return d != 0 ? d : x.compareTo(y);
         });
         boolean first = true;
@@ -839,6 +993,196 @@ public class MainActivity extends Activity {
         String[] order = {"移动","联通","电信","广电"};
         for (int i = 0; i < order.length; i++) if (order[i].equals(c)) return i;
         return 50;
+    }
+
+
+    // ---------- 统计 / 预算 / 设置（1.7） ----------
+    LinearLayout homeStatsCard(long[] ms) {
+        LinearLayout c = card();
+        c.addView(sectionTitle("近 6 个月收支"));
+        // 趋势数据
+        Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+        long[][] trend = new long[6][2];
+        String[] labels = new String[6];
+        for (int i = 0; i < 6; i++) {
+            Calendar mc = (Calendar) now.clone();
+            mc.add(Calendar.MONTH, i - 5);
+            labels[i] = (mc.get(Calendar.MONTH) + 1) + "月";
+            for (int j = 0; j < txs().length(); j++) {
+                JSONObject t = txs().optJSONObject(j);
+                Calendar tc = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+                tc.setTimeInMillis(parseIso(t.optString("occurred_at")));
+                if (tc.get(Calendar.YEAR) != mc.get(Calendar.YEAR)
+                        || tc.get(Calendar.MONTH) != mc.get(Calendar.MONTH)) continue;
+                if ("expense".equals(t.optString("kind")) && !isFreeTopup(t))
+                    trend[i][0] += t.optLong("amount_cents");
+                if ("income".equals(t.optString("kind")))
+                    trend[i][1] += t.optLong("amount_cents");
+            }
+        }
+        long max = 1;
+        for (long[] t : trend) max = Math.max(max, Math.max(t[0], t[1]));
+        LinearLayout chart = new LinearLayout(this);
+        chart.setGravity(Gravity.BOTTOM);
+        for (int i = 0; i < 6; i++) {
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            LinearLayout bars = new LinearLayout(this);
+            bars.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            bars.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(92)));
+            for (int k = 0; k < 2; k++) {
+                View bar = new View(this);
+                int h = (int) Math.max(dp(3), dp(88) * trend[i][k] / (double) max);
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(dp(11), h);
+                blp.leftMargin = dp(2); blp.rightMargin = dp(2);
+                bar.setLayoutParams(blp);
+                bar.setBackground(round(k == 0 ? GREEN : RED, 4, 0));
+                bars.addView(bar);
+            }
+            col.addView(bars);
+            TextView lb = tv(labels[i], 11, MUTED, i == 5);
+            lb.setGravity(Gravity.CENTER);
+            lb.setPadding(0, dp(5), 0, 0);
+            col.addView(lb);
+            chart.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        c.addView(chart);
+        TextView legend = tv("绿=支出　红=收入　本月支出 " + yuan(ms[0])
+            + " · 收入 " + yuan(ms[1]), 12, MUTED, false);
+        legend.setPadding(0, dp(8), 0, 0);
+        c.addView(legend);
+        // 月预算
+        long budget = prefs().getLong("budget_cents", 0);
+        if (budget > 0) {
+            long left = budget - ms[0];
+            int pct = (int) Math.round(ms[0] * 100.0 / budget);
+            TextView bt = tv("本月预算 " + yuan(budget) + "，已用 " + pct + "%"
+                + (left >= 0 ? "，还剩 " + yuan(left) : "，已超 " + yuan(-left)),
+                13, left < 0 ? RED : pct >= 80 ? AMBER : TEXT, true);
+            bt.setPadding(0, dp(14), 0, 0);
+            c.addView(bt);
+            c.addView(progress(ms[0], budget));
+        }
+        // 本月分类占比 Top5
+        Map<String, Long> byCat = new HashMap<>();
+        for (int j = 0; j < txs().length(); j++) {
+            JSONObject t = txs().optJSONObject(j);
+            if (!"expense".equals(t.optString("kind")) || isFreeTopup(t)) continue;
+            Calendar tc = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+            tc.setTimeInMillis(parseIso(t.optString("occurred_at")));
+            if (tc.get(Calendar.YEAR) != now.get(Calendar.YEAR)
+                    || tc.get(Calendar.MONTH) != now.get(Calendar.MONTH)) continue;
+            String cat = t.optString("category").isEmpty()
+                ? "未分类" : t.optString("category");
+            byCat.merge(cat, t.optLong("amount_cents"), Long::sum);
+        }
+        if (!byCat.isEmpty() && ms[0] > 0) {
+            List<Map.Entry<String, Long>> cats = new ArrayList<>(byCat.entrySet());
+            cats.sort((x, y) -> Long.compare(y.getValue(), x.getValue()));
+            TextView ct = tv("本月支出分类占比", 12, MUTED, true);
+            ct.setPadding(0, dp(14), 0, dp(2));
+            c.addView(ct);
+            for (int i = 0; i < Math.min(5, cats.size()); i++) {
+                LinearLayout r = new LinearLayout(this);
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                r.setPadding(0, dp(4), 0, dp(4));
+                TextView name = tv(cats.get(i).getKey(), 13, TEXT, false);
+                name.setSingleLine(true);
+                name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                r.addView(name, new LinearLayout.LayoutParams(dp(84), -2));
+                View bar = progress(cats.get(i).getValue(), ms[0]);
+                ((LinearLayout.LayoutParams) bar.getLayoutParams()).width = 0;
+                ((LinearLayout.LayoutParams) bar.getLayoutParams()).weight = 1;
+                ((LinearLayout.LayoutParams) bar.getLayoutParams()).topMargin = 0;
+                r.addView(bar);
+                long pct = Math.round(cats.get(i).getValue() * 100.0 / ms[0]);
+                r.addView(tv("　" + yuan(cats.get(i).getValue()) + " · " + pct + "%",
+                    13, GREEN, true));
+                c.addView(r);
+            }
+        }
+        return c;
+    }
+    LinearLayout settingsCard() {
+        LinearLayout c = card();
+        c.addView(sectionTitle("提醒与设置"));
+        boolean notifyOn = prefs().getBoolean("notify_on", false);
+        c.addView(tv("还款/话费提醒：" + (notifyOn
+            ? "已开启（每天约 9 点检查，还款前 3 天、话费不够扣前 2 天通知）"
+            : "未开启"), 13, MUTED, false));
+        Button nb = ghostBtn(notifyOn ? "关闭还款/话费通知" : "开启还款/话费通知", v -> {
+            if (notifyOn) {
+                prefs().edit().putBoolean("notify_on", false).apply();
+                ReminderReceiver.cancel(this);
+                toast("已关闭提醒"); render();
+            } else {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
+                        "android.permission.POST_NOTIFICATIONS")
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(
+                        new String[]{"android.permission.POST_NOTIFICATIONS"}, 10);
+                prefs().edit().putBoolean("notify_on", true).apply();
+                ReminderReceiver.schedule(this);
+                ReminderReceiver.checkAndNotify(this);
+                toast("已开启提醒"); render();
+            }
+        });
+        c.addView(nb);
+        long budget = prefs().getLong("budget_cents", 0);
+        c.addView(tv("月预算：" + (budget > 0 ? yuan(budget) : "未设置")
+            + "（首页统计卡显示进度）", 13, MUTED, false));
+        c.addView(ghostBtn(budget > 0 ? "修改月预算" : "设置月预算", v -> {
+            EditText amt = input("每月预算（元，0=取消）",
+                budget > 0 ? String.format(Locale.US, "%.2f", budget / 100.0) : "", true);
+            styleDialog(new AlertDialog.Builder(this).setTitle("月预算").setView(amt)
+                .setPositiveButton("保存", (d, w) -> {
+                    long cents = parseCents(amt.getText().toString());
+                    if (cents == Long.MIN_VALUE || cents < 0) { toast("金额不对"); return; }
+                    prefs().edit().putLong("budget_cents", cents).apply();
+                    toast(cents > 0 ? "预算已设" : "预算已取消"); render();
+                }).setNegativeButton("取消", null).create());
+        }));
+        boolean hasPin = !prefs().getString("pin_hash", "").isEmpty();
+        c.addView(tv("应用锁：" + (hasPin ? "已开启（打开/切后台超 1 分钟要输密码）"
+            : "未开启"), 13, MUTED, false));
+        c.addView(ghostBtn(hasPin ? "修改/关闭应用锁" : "设置应用锁密码", v -> {
+            LinearLayout box = formBox();
+            EditText p1 = input("新密码 4-6 位数字（留空=关闭）", "", true);
+            p1.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+            EditText p2 = input("再输一次确认", "", true);
+            p2.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+            box.addView(p1); box.addView(p2);
+            styleDialog(new AlertDialog.Builder(this).setTitle("应用锁").setView(box)
+                .setPositiveButton("保存", (d, w) -> {
+                    String a = p1.getText().toString(), b = p2.getText().toString();
+                    if (a.isEmpty() && b.isEmpty()) {
+                        prefs().edit().remove("pin_hash").apply();
+                        toast("应用锁已关闭"); render(); return;
+                    }
+                    if (!a.matches("\\d{4,6}") || !a.equals(b)) {
+                        toast("两次密码不一致或不是 4-6 位数字"); return;
+                    }
+                    prefs().edit().putString("pin_hash", pinHash(a)).apply();
+                    unlocked = true;
+                    toast("应用锁已开启，记住密码"); render();
+                }).setNegativeButton("取消", null).create());
+        }));
+        boolean autoBk = prefs().getBoolean("auto_backup", false);
+        c.addView(tv("自动备份到下载目录：" + (autoBk
+            ? "已开启（每次记账覆盖「下载/记账本自动备份.json」）" : "未开启")
+            + (Build.VERSION.SDK_INT < 29 ? "（需安卓 10+）" : ""), 13, MUTED, false));
+        c.addView(ghostBtn(autoBk ? "关闭自动备份" : "开启自动备份", v -> {
+            prefs().edit().putBoolean("auto_backup", !autoBk).apply();
+            if (!autoBk) autoBackupDownloads();
+            toast(!autoBk ? "已开启，已备份一份到下载目录" : "已关闭自动备份");
+            render();
+        }));
+        c.addView(tv("桌面小组件：长按桌面空白处 → 小组件 → 记账本净资产，"
+            + "显示净资产/总欠款/本月支出", 12, FAINT, false));
+        return c;
     }
 
     // ---------- 账目 ----------
@@ -1114,18 +1458,9 @@ public class MainActivity extends Activity {
             c.addView(emptyState("☎", "还没有手机号\n添加后可记话费余额、月租和每月扣费"));
             content.addView(c);
         }
-        LinkedHashMap<String, List<JSONObject>> pgroups = new LinkedHashMap<>();
-        for (int i = 0; i < phones().length(); i++) {
-            JSONObject p = phones().optJSONObject(i);
-            pgroups.computeIfAbsent(phoneCarrier(p), k -> new ArrayList<>()).add(p);
-        }
-        List<String> ckeys = new ArrayList<>(pgroups.keySet());
-        Collections.sort(ckeys, (x, y) -> {
-            int d = carrierOrder(x) - carrierOrder(y);
-            return d != 0 ? d : x.compareTo(y);
-        });
-        for (String carrier : ckeys) {
-            List<JSONObject> list = pgroups.get(carrier);
+        for (Map.Entry<String, List<JSONObject>> e : groupedPhonesSorted().entrySet()) {
+            String carrier = e.getKey();
+            List<JSONObject> list = e.getValue();
             long balSum = 0;
             for (JSONObject p : list) balSum += p.optLong("balance_cents");
             boolean open = groupOpen("phones", carrier, list.size() == 1);
@@ -1279,6 +1614,7 @@ public class MainActivity extends Activity {
             i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(i, REQ_IMPORT);
         }));
+        content.addView(settingsCard());
     }
     void pickCreate(String name, String type, int req) {
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -1453,6 +1789,12 @@ public class MainActivity extends Activity {
             if (kindFilter != null && !kindFilter.equals(a.optString("kind"))) continue;
             r.add(a);
         }
+        Collections.sort(r, (x, y) -> {
+            boolean ax = x.optBoolean("archived"), ay = y.optBoolean("archived");
+            if (ax != ay) return ax ? 1 : -1;
+            int d = Long.compare(accountAmount(y), accountAmount(x));
+            return d != 0 ? d : x.optString("name").compareTo(y.optString("name"));
+        });
         return r;
     }
     List<String> namesWithArchived(List<JSONObject> list) {
@@ -1491,6 +1833,7 @@ public class MainActivity extends Activity {
         List<JSONObject> toAccs = allAccounts("credit");
         List<JSONObject> phs = new ArrayList<>();
         for (int i = 0; i < phones().length(); i++) phs.add(phones().optJSONObject(i));
+        sortPhonesDesc(phs);
         List<String> phNames = new ArrayList<>();
         for (JSONObject p : phs) phNames.add(phoneLabel(p.optLong("id")));
         String title;
@@ -1647,6 +1990,7 @@ public class MainActivity extends Activity {
             if (kindFilter != null && !kindFilter.equals(a.optString("kind"))) continue;
             r.add(a);
         }
+        sortAccountsDesc(r);
         return r;
     }
     List<String> names(List<JSONObject> list) {

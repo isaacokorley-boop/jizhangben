@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/widget_bg"
+    android:padding="16dp">
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="记账本 · 净资产" android:textColor="#B3FFFFFF" android:textSize="12sp" />
+    <TextView android:id="@+id/w_net" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="¥0.00"
+        android:textColor="#FFFFFF" android:textSize="26sp" android:textStyle="bold" />
+    <TextView android:id="@+id/w_owed" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="总欠款 ¥0.00"
+        android:textColor="#D6E6F5" android:textSize="13sp" android:layout_marginTop="6dp" />
+    <TextView android:id="@+id/w_exp" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="本月支出 ¥0.00"
+        android:textColor="#D6E6F5" android:textSize="13sp" android:layout_marginTop="2dp" />
+</LinearLayout>

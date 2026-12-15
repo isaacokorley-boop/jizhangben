@@ -6,14 +6,15 @@ set -euo pipefail
 cd "$(dirname "$0")"
 AJ="${ANDROID_JAR:?请设置 ANDROID_JAR}"
 BT="${BUILD_TOOLS:?请设置 BUILD_TOOLS}"
-rm -rf build; mkdir -p build/classes
+rm -rf build; mkdir -p build/classes build/gen
+"$BT/aapt2" compile --dir app/src/main/res -o build/res.zip
+"$BT/aapt2" link -I "$AJ" --manifest app/src/main/AndroidManifest.xml \
+  --java build/gen build/res.zip -o build/base.apk
 javac -encoding UTF-8 -source 17 -target 17 -cp "$AJ" -d build/classes \
-  app/src/main/java/com/kk/jizhangben/MainActivity.java
+  $(find app/src/main/java build/gen -name '*.java')
 jar cf build/classes.jar -C build/classes .
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --min-api 26 --lib "$AJ" \
   --output build build/classes.jar
-"$BT/aapt2" compile --dir app/src/main/res -o build/res.zip
-"$BT/aapt2" link -I "$AJ" --manifest app/src/main/AndroidManifest.xml build/res.zip -o build/base.apk
 python3 -c "
 import zipfile,shutil
 shutil.copy('build/base.apk','build/packed.apk')
