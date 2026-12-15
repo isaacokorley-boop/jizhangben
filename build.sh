@@ -12,7 +12,8 @@ javac -encoding UTF-8 -source 17 -target 17 -cp "$AJ" -d build/classes \
 jar cf build/classes.jar -C build/classes .
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --min-api 26 --lib "$AJ" \
   --output build build/classes.jar
-"$BT/aapt2" link -I "$AJ" --manifest app/src/main/AndroidManifest.xml -o build/base.apk
+"$BT/aapt2" compile --dir app/src/main/res -o build/res.zip
+"$BT/aapt2" link -I "$AJ" --manifest app/src/main/AndroidManifest.xml build/res.zip -o build/base.apk
 python3 -c "
 import zipfile,shutil
 shutil.copy('build/base.apk','build/packed.apk')
