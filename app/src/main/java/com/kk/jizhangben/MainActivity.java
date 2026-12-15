@@ -128,13 +128,16 @@ public class MainActivity extends Activity {
         setContentView(root);
         render();
         if (prefs().getBoolean("notify_on", false)) ReminderReceiver.schedule(this);
-        maybeLock();
+        // 锁定只在 onResume 处理，避免 onCreate+onResume 各弹一次指纹
         if (unlocked || prefs().getString("pin_hash", "").isEmpty()) checkRecurring();
     }
     static boolean unlocked = false;
+    static boolean lockShowing = false;      // 锁对话框已在显示，防重复弹
+    static boolean biometricShowing = false; // 指纹框已在显示，防重复弹
     @Override protected void onResume() {
         super.onResume();
         if (prefs().getString("pin_hash", "").isEmpty()) return;
+        if (lockShowing || biometricShowing) return; // 正在解锁中，别再弹一次
         long bg = prefs().getLong("bg_at", 0);
         if (!unlocked || (bg > 0 && System.currentTimeMillis() - bg > 60_000)) {
             unlocked = false;
@@ -144,7 +147,9 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         super.onPause();
-        prefs().edit().putLong("bg_at", System.currentTimeMillis()).apply();
+        // 锁/指纹框弹出也会触发 onPause，那不算切后台，不记时间免得误触发重锁
+        if (!lockShowing && !biometricShowing)
+            prefs().edit().putLong("bg_at", System.currentTimeMillis()).apply();
     }
     String pinHash(String pin) {
         try {
@@ -168,7 +173,9 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return false; }
     }
     void promptBiometric(AlertDialog lockDialog) {
+        if (biometricShowing || unlocked) return; // 已在验/已解锁，不重复弹
         if (!biometricAvailable()) { toast("这台手机没录指纹/面容，或系统不支持"); return; }
+        biometricShowing = true;
         try {
             android.hardware.biometrics.BiometricPrompt bp =
                 new android.hardware.biometrics.BiometricPrompt.Builder(this)
@@ -180,11 +187,14 @@ public class MainActivity extends Activity {
                 new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                     @Override public void onAuthenticationSucceeded(
                             android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                        biometricShowing = false;
                         unlocked = true;
+                        prefs().edit().putLong("bg_at", 0).apply();
                         if (lockDialog != null) lockDialog.dismiss();
                         checkRecurring();
                     }
                     @Override public void onAuthenticationError(int code, CharSequence msg) {
+                        biometricShowing = false;
                         // 失败/取消不锁死，密码框还在，可输密码或再点指纹
                         if (code != android.hardware.biometrics.BiometricPrompt
                                 .BIOMETRIC_ERROR_USER_CANCELED
@@ -192,11 +202,12 @@ public class MainActivity extends Activity {
                             toast("指纹验证没通过，可输密码解锁");
                     }
                 });
-        } catch (Exception e) { toast("指纹不可用，可输密码解锁"); }
+        } catch (Exception e) { biometricShowing = false; toast("指纹不可用，可输密码解锁"); }
     }
     void maybeLock() {
         String hash = prefs().getString("pin_hash", "");
-        if (hash.isEmpty() || unlocked) return;
+        if (hash.isEmpty() || unlocked || lockShowing) return;
+        lockShowing = true;
         EditText pin = input("输入 4-6 位密码", "", true);
         pin.setInputType(InputType.TYPE_CLASS_NUMBER
             | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
@@ -208,11 +219,14 @@ public class MainActivity extends Activity {
             .setPositiveButton("解锁", null);
         if (useBio) b.setNeutralButton("指纹解锁", null);
         AlertDialog d = b.create();
+        d.setOnDismissListener(x -> lockShowing = false);
         d.setOnShowListener(x -> {
             d.getButton(AlertDialog.BUTTON_POSITIVE)
                 .setOnClickListener(v -> {
                     if (pinHash(pin.getText().toString()).equals(hash)) {
-                        unlocked = true; d.dismiss(); checkRecurring();
+                        unlocked = true;
+                        prefs().edit().putLong("bg_at", 0).apply();
+                        d.dismiss(); checkRecurring();
                     } else { toast("密码不对"); pin.setText(""); }
                 });
             if (useBio) {

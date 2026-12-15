@@ -24,7 +24,8 @@
     <TextView android:id="@+id/w_sub" android:layout_width="match_parent"
         android:layout_height="wrap_content" android:text="余额 ¥0.00"
         android:textColor="#B3FFFFFF" android:textSize="12sp" android:singleLine="true" />
-    <View android:layout_width="match_parent" android:layout_height="1dp"
+    <!-- RemoteViews 不支持普通 View，分隔线/间隔一律用 TextView -->
+    <TextView android:layout_width="match_parent" android:layout_height="1dp"
         android:background="#33FFFFFF" android:layout_marginTop="10dp"
         android:layout_marginBottom="10dp" />
     <LinearLayout android:id="@+id/w_stats" android:layout_width="match_parent"
@@ -39,7 +40,7 @@
                 android:textColor="#FFD9A8" android:textSize="16sp" android:textStyle="bold"
                 android:singleLine="true" android:ellipsize="end" />
         </LinearLayout>
-        <View android:layout_width="8dp" android:layout_height="1dp" />
+        <TextView android:layout_width="8dp" android:layout_height="1dp" />
         <LinearLayout android:layout_width="0dp" android:layout_weight="1"
             android:layout_height="wrap_content" android:orientation="vertical"
             android:background="@drawable/widget_chip" android:padding="10dp">
