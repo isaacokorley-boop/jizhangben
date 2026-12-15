@@ -75,7 +75,8 @@ public class MainActivity extends Activity {
         sv.setVerticalScrollBarEnabled(false);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(16), dp(16), dp(96));
+        content.setPadding(dp(16), dp(16), dp(16), dp(128));
+        sv.setClipToPadding(false);
         sv.addView(content);
         frame.addView(sv, new FrameLayout.LayoutParams(-1, -1));
         fab = tv("＋", 28, Color.WHITE, false);
@@ -130,7 +131,7 @@ public class MainActivity extends Activity {
     TextView tv(String s, int sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s); t.setTextSize(sp); t.setTextColor(color);
-        t.setIncludeFontPadding(false);
+        t.setIncludeFontPadding(true);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
@@ -217,23 +218,35 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(s); b.setTextSize(15);
         b.setAllCaps(false);
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(true);
+        b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setPadding(dp(16), 0, dp(16), 0);
+        b.setStateListAnimator(null);
         b.setOnClickListener(l);
         if (primary) {
-            b.setBackground(grad(PRIMARY, PRIMARY_L, 14));
+            b.setBackground(grad(PRIMARY, PRIMARY_L, 16));
             b.setTextColor(Color.WHITE);
             b.setTypeface(Typeface.DEFAULT_BOLD);
             b.setElevation(dp(2));
         } else {
-            b.setBackground(round(CARD, 14, LINE));
+            b.setBackground(round(CARD, 16, LINE));
             b.setTextColor(PRIMARY);
         }
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50));
-        lp.bottomMargin = dp(10); b.setLayoutParams(lp);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(56));
+        lp.bottomMargin = dp(12); b.setLayoutParams(lp);
         return b;
     }
     Button smallBtn(String s, boolean primary, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(s); b.setTextSize(13); b.setAllCaps(false);
+        b.setText(s); b.setTextSize(14); b.setAllCaps(false);
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(true);
+        b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setPadding(dp(12), 0, dp(12), 0);
+        b.setStateListAnimator(null);
         b.setOnClickListener(l);
         if (primary) {
             b.setBackground(round(PRIMARY, 20, 0));
@@ -242,7 +255,7 @@ public class MainActivity extends Activity {
             b.setBackground(round(CHIP, 20, 0));
             b.setTextColor(PRIMARY);
         }
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
         lp.rightMargin = dp(8);
         b.setLayoutParams(lp);
         return b;
@@ -511,6 +524,9 @@ public class MainActivity extends Activity {
         long net = totalBalance() - totalOwed();
         hero.addView(tv("净资产（余额 − 欠款）", 13, WHITE70, false));
         TextView big = tv(yuan(net), 38, Color.WHITE, true);
+        big.setSingleLine(true);
+        big.setAutoSizeTextTypeUniformWithConfiguration(20, 38, 1,
+            android.util.TypedValue.COMPLEX_UNIT_SP);
         big.setPadding(0, dp(6), 0, dp(2));
         hero.addView(big);
         hero.addView(tv(net >= 0 ? "资产为正，继续保持" : "欠款大于余额，注意还款",
@@ -534,6 +550,8 @@ public class MainActivity extends Activity {
                 m.setPadding(dp(16), dp(14), dp(16), dp(14));
                 m.addView(tv(cell[0], 12, MUTED, false));
                 TextView v = tv(cell[1], 19, Integer.parseInt(cell[2]), true);
+                v.setSingleLine(true);
+                v.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 v.setPadding(0, dp(5), 0, 0);
                 m.addView(v);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
@@ -616,13 +634,19 @@ public class MainActivity extends Activity {
                 ? p.optString("number") : p.optString("label")));
             LinearLayout mid = new LinearLayout(this);
             mid.setOrientation(LinearLayout.VERTICAL);
-            mid.addView(tv(phoneLabel(p.optLong("id")), 15, TEXT, true));
+            TextView pl = tv(phoneLabel(p.optLong("id")), 15, TEXT, true);
+            pl.setSingleLine(true);
+            pl.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            mid.addView(pl);
             TextView sub = tv(warn ? "⚠ 不够扣月租" : "月租 " + yuan(p.optLong("monthly_fee_cents")),
                 12, warn ? RED : MUTED, false);
             sub.setPadding(0, dp(3), 0, 0);
             mid.addView(sub);
             row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(tv(yuan(p.optLong("balance_cents")), 16, warn ? RED : TEXT, true));
+            TextView bal = tv(yuan(p.optLong("balance_cents")), 16, warn ? RED : TEXT, true);
+            bal.setSingleLine(true);
+            bal.setPadding(dp(8), 0, 0, 0);
+            row.addView(bal);
             pc.addView(row);
         }
         content.addView(pc);
@@ -639,7 +663,10 @@ public class MainActivity extends Activity {
         mid.setOrientation(LinearLayout.VERTICAL);
         LinearLayout nameRow = new LinearLayout(this);
         nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        nameRow.addView(tv(a.optString("name"), 15, TEXT, true));
+        TextView nameTv = tv(a.optString("name"), 15, TEXT, true);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nameRow.addView(nameTv, new LinearLayout.LayoutParams(0, -2, 1));
         TextView tag = chip(credit ? "信用" : "余额",
             credit ? 0xFFF3E4D8 : CHIP, credit ? 0xFFB06A1E : PRIMARY);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
@@ -669,7 +696,8 @@ public class MainActivity extends Activity {
         if (credit) right.addView(tv("已欠", 11, MUTED, false));
         TextView amt = tv(yuan(credit ? a.optLong("owed_cents") : a.optLong("balance_cents")),
             16, credit && a.optLong("owed_cents") > 0 ? GREEN : TEXT, true);
-        amt.setPadding(0, dp(2), 0, 0);
+        amt.setSingleLine(true);
+        amt.setPadding(dp(8), dp(2), 0, 0);
         right.addView(amt);
         line.addView(right);
         r.addView(line);
@@ -871,12 +899,20 @@ public class MainActivity extends Activity {
             row.addView(g);
             LinearLayout mid = new LinearLayout(this);
             mid.setOrientation(LinearLayout.VERTICAL);
-            mid.addView(tv(label, 15, TEXT, false));
+            TextView lt = tv(label, 15, TEXT, false);
+            lt.setSingleLine(true);
+            lt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            mid.addView(lt);
             TextView st = tv(sub, 12, MUTED, false);
+            st.setSingleLine(true);
+            st.setEllipsize(android.text.TextUtils.TruncateAt.END);
             st.setPadding(0, dp(3), 0, 0);
             mid.addView(st);
             row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(tv(amt, 16, color, true));
+            TextView amtTv = tv(amt, 16, color, true);
+            amtTv.setSingleLine(true);
+            amtTv.setPadding(dp(8), 0, 0, 0);
+            row.addView(amtTv);
             row.addView(tv(" ›", 16, FAINT, false));
             row.setOnClickListener(v -> dialogTxEdit(t));
             c.addView(row);
@@ -1055,12 +1091,16 @@ public class MainActivity extends Activity {
             m.setOrientation(LinearLayout.VERTICAL);
             m.setGravity(Gravity.CENTER);
             m.setBackground(round(BG, 12, 0));
-            m.setPadding(0, dp(12), 0, dp(12));
-            m.addView(tv(cells[i][1], 17, TEXT, true));
+            m.setPadding(dp(10), dp(14), dp(10), dp(14));
+            TextView num = tv(cells[i][1], 18, TEXT, true);
+            num.setGravity(Gravity.CENTER);
+            num.setSingleLine(true);
+            m.addView(num, new LinearLayout.LayoutParams(-1, -2));
             TextView lb = tv(cells[i][0], 11, MUTED, false);
-            lb.setPadding(0, dp(3), 0, 0);
-            m.addView(lb);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            lb.setGravity(Gravity.CENTER);
+            lb.setPadding(0, dp(4), 0, 0);
+            m.addView(lb, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(84), 1);
             if (i < cells.length - 1) lp.rightMargin = dp(10);
             m.setLayoutParams(lp);
             stats.addView(m);
