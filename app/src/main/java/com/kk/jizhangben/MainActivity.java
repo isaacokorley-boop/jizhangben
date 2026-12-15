@@ -139,7 +139,7 @@ public class MainActivity extends Activity {
         if (prefs().getString("pin_hash", "").isEmpty()) return;
         if (lockShowing || biometricShowing) return; // 正在解锁中，别再弹一次
         long bg = prefs().getLong("bg_at", 0);
-        if (!unlocked || (bg > 0 && System.currentTimeMillis() - bg > 60_000)) {
+        if (!unlocked || (bg > 0 && System.currentTimeMillis() - bg > 10 * 60_000)) {
             unlocked = false;
             maybeLock();
         }
@@ -1220,7 +1220,7 @@ public class MainActivity extends Activity {
                 }).setNegativeButton("取消", null).create());
         }));
         boolean hasPin = !prefs().getString("pin_hash", "").isEmpty();
-        c.addView(tv("应用锁：" + (hasPin ? "已开启（打开/切后台超 1 分钟要输密码）"
+        c.addView(tv("应用锁：" + (hasPin ? "已开启（打开/切后台超 10 分钟要输密码）"
             : "未开启"), 13, MUTED, false));
         c.addView(ghostBtn(hasPin ? "修改/关闭应用锁" : "设置应用锁密码", v -> {
             LinearLayout box = formBox();
@@ -1270,8 +1270,9 @@ public class MainActivity extends Activity {
             toast(!autoBk ? "已开启，已备份一份到下载目录" : "已关闭自动备份");
             render();
         }));
-        c.addView(tv("桌面小组件：长按桌面空白处 → 小组件 → 记账本净资产，"
-            + "显示净资产/总欠款/本月支出", 12, FAINT, false));
+        c.addView(tv("小组件：桌面长按空白处 → 小组件 → 记账本·净资产；"
+            + "负一屏：左滑到负一屏 → 右上角＋ → 搜索「安卓小部件」→ 记账本·净资产（4×2），"
+            + "也可先加到桌面再拖到负一屏。显示净资产/总欠款/本月支出", 12, FAINT, false));
         return c;
     }
 

@@ -17,7 +17,12 @@ public class JizhangWidget extends AppWidgetProvider {
 
     @Override public void onReceive(Context ctx, Intent intent) {
         try {
-            if (ACTION_REFRESH.equals(intent.getAction())) { refreshAll(ctx); return; }
+            String act = intent.getAction();
+            // 手动刷新 + 小米负一屏/桌面曝光刷新（滑到该页时系统通知刷新）
+            if (ACTION_REFRESH.equals(act)
+                    || "miui.appwidget.action.APPWIDGET_UPDATE".equals(act)) {
+                refreshAll(ctx); return;
+            }
         } catch (Exception ignored) {}
         super.onReceive(ctx, intent);
     }
@@ -65,7 +70,7 @@ public class JizhangWidget extends AppWidgetProvider {
     static void setClicks(Context ctx, RemoteViews rv) {
         Intent open = new Intent(ctx, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        rv.setOnClickPendingIntent(R.id.w_root, PendingIntent.getActivity(ctx, 3001, open,
+        rv.setOnClickPendingIntent(android.R.id.background, PendingIntent.getActivity(ctx, 3001, open,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         Intent upd = new Intent(ctx, JizhangWidget.class);
         upd.setAction(ACTION_REFRESH);
