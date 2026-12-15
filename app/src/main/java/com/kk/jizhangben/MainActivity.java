@@ -363,6 +363,9 @@ public class MainActivity extends Activity {
         return (l.isEmpty() ? "" : l + " ") + p.optString("number");
     }
 
+    /** 免费活动充值：运营商赠送，只加话费余额，不记支出、不扣账号（可选字段，旧备份无此字段） */
+    static boolean isFreeTopup(JSONObject t) { return t.optBoolean("free_topup"); }
+
     /** 账目对余额/欠款/话费的影响，sign=+1 应用，-1 撤销 */
     void applyTx(JSONObject t, int sign) throws Exception {
         long amt = t.optLong("amount_cents") * sign;
@@ -372,7 +375,7 @@ public class MainActivity extends Activity {
         JSONObject ph = t.isNull("phone_id") ? null : findById(phones(), t.optLong("phone_id"));
         switch (kind) {
             case "expense":
-                if (acc != null) {
+                if (!isFreeTopup(t) && acc != null) {
                     if ("credit".equals(acc.optString("kind")))
                         acc.put("owed_cents", acc.optLong("owed_cents") + amt);
                     else acc.put("balance_cents", acc.optLong("balance_cents") - amt);
@@ -397,6 +400,10 @@ public class MainActivity extends Activity {
     }
     void addTx(String kind, long accId, Long toId, Long phoneId, long cents,
                String category, String note) {
+        addTx(kind, accId, toId, phoneId, cents, category, note, false);
+    }
+    void addTx(String kind, long accId, Long toId, Long phoneId, long cents,
+               String category, String note, boolean freeTopup) {
         try {
             JSONObject t = new JSONObject();
             t.put("id", nextId(txs()));
@@ -408,6 +415,7 @@ public class MainActivity extends Activity {
             t.put("amount_yuan", cents / 100.0);
             t.put("category", category);
             t.put("note", note);
+            if (freeTopup) t.put("free_topup", true);
             long now = System.currentTimeMillis();
             t.put("occurred_at", isoUtc(now));
             t.put("occurred_at_beijing", beijing(now));
@@ -488,7 +496,8 @@ public class MainActivity extends Activity {
             Calendar tc = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
             tc.setTimeInMillis(parseIso(t.optString("occurred_at")));
             if (tc.get(Calendar.YEAR) != y || tc.get(Calendar.MONTH) != m) continue;
-            if ("expense".equals(t.optString("kind"))) exp += t.optLong("amount_cents");
+            if ("expense".equals(t.optString("kind")) && !isFreeTopup(t))
+                exp += t.optLong("amount_cents");
             if ("income".equals(t.optString("kind"))) inc += t.optLong("amount_cents");
         }
         return new long[]{exp, inc};
@@ -712,7 +721,8 @@ public class MainActivity extends Activity {
         if (!"all".equals(txKindFilter)) {
             if ("phone".equals(txKindFilter)) {
                 if (!"phone_deduction".equals(kind) && t.isNull("phone_id")) return false;
-            } else if (!txKindFilter.equals(kind)) return false;
+            } else if ("expense".equals(txKindFilter) && isFreeTopup(t)) return false;
+            else if (!txKindFilter.equals(kind)) return false;
         }
         if (!txAllMonths) {
             Calendar target = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
@@ -724,6 +734,7 @@ public class MainActivity extends Activity {
         }
         if (!txQuery.trim().isEmpty()) {
             String hay = (t.optString("category") + " " + t.optString("note") + " "
+                + (isFreeTopup(t) ? "免费活动充值 活动赠送 " : "")
                 + accountName(t.optLong("account_id")) + " "
                 + (t.isNull("to_account_id") ? "" : accountName(t.optLong("to_account_id"))) + " "
                 + (t.isNull("phone_id") ? "" : phoneLabel(t.optLong("phone_id")))).toLowerCase();
@@ -816,7 +827,7 @@ public class MainActivity extends Activity {
             JSONObject t = txs().optJSONObject(i);
             if (!txMatches(t)) continue;
             fCount++;
-            if ("expense".equals(t.optString("kind"))) {
+            if ("expense".equals(t.optString("kind")) && !isFreeTopup(t)) {
                 fExp += t.optLong("amount_cents");
                 String cat = t.optString("category").isEmpty() ? "未分类" : t.optString("category");
                 byCat.put(cat, byCat.getOrDefault(cat, 0L) + t.optLong("amount_cents"));
@@ -875,10 +886,16 @@ public class MainActivity extends Activity {
                     amt = "-" + yuan(t.optLong("amount_cents")); color = GREEN;
                     glyph = "☎"; glyphBg = 0xFFE4F3EC; break;
                 default:
-                    label = (t.isNull("phone_id") ? "支出 · " + accountName(t.optLong("account_id"))
-                        : "充话费 · " + phoneLabel(t.optLong("phone_id")));
-                    amt = "-" + yuan(t.optLong("amount_cents")); color = GREEN;
-                    glyph = "－"; glyphBg = 0xFFE4F3EC;
+                    if (isFreeTopup(t)) {
+                        label = "免费活动充值 · " + phoneLabel(t.optLong("phone_id"));
+                        amt = "+" + yuan(t.optLong("amount_cents")); color = RED;
+                        glyph = "赠"; glyphBg = 0xFFFBE9E9;
+                    } else {
+                        label = (t.isNull("phone_id") ? "支出 · " + accountName(t.optLong("account_id"))
+                            : "充话费 · " + phoneLabel(t.optLong("phone_id")));
+                        amt = "-" + yuan(t.optLong("amount_cents")); color = GREEN;
+                        glyph = "－"; glyphBg = 0xFFE4F3EC;
+                    }
             }
             String sub = t.optString("occurred_at_beijing");
             if (!t.optString("category").isEmpty()) sub += "　" + t.optString("category");
@@ -1018,23 +1035,32 @@ public class MainActivity extends Activity {
                 w.setLayoutParams(wlp);
                 c.addView(w);
             }
-            long topSum = 0, dedSum = 0;
+            long topSum = 0, freeSum = 0, dedSum = 0;
             StringBuilder hist = new StringBuilder();
             for (int j = txs().length() - 1; j >= 0; j--) {
                 JSONObject t = txs().optJSONObject(j);
                 if (t.isNull("phone_id") || t.optLong("phone_id") != p.optLong("id")) continue;
                 if ("expense".equals(t.optString("kind"))) {
                     topSum += t.optLong("amount_cents");
-                    hist.append("充值 ").append(yuan(t.optLong("amount_cents")))
-                        .append("（").append(accountName(t.optLong("account_id"))).append("）　")
-                        .append(t.optString("occurred_at_beijing")).append("\n");
+                    if (isFreeTopup(t)) {
+                        freeSum += t.optLong("amount_cents");
+                        hist.append("免费活动充值 ").append(yuan(t.optLong("amount_cents")))
+                            .append("（活动赠送）　")
+                            .append(t.optString("occurred_at_beijing")).append("\n");
+                    } else {
+                        hist.append("充值 ").append(yuan(t.optLong("amount_cents")))
+                            .append("（").append(accountName(t.optLong("account_id"))).append("）　")
+                            .append(t.optString("occurred_at_beijing")).append("\n");
+                    }
                 } else if ("phone_deduction".equals(t.optString("kind"))) {
                     dedSum += t.optLong("amount_cents");
                     hist.append("扣费 ").append(yuan(t.optLong("amount_cents")))
                         .append("　").append(t.optString("occurred_at_beijing")).append("\n");
                 }
             }
-            TextView sum = tv("累计充值 " + yuan(topSum) + "　·　累计扣费 " + yuan(dedSum),
+            TextView sum = tv("累计充值 " + yuan(topSum)
+                + (freeSum > 0 ? "（其中免费活动 " + yuan(freeSum) + "）" : "")
+                + "　·　累计扣费 " + yuan(dedSum),
                 12, MUTED, false);
             sum.setPadding(0, dp(12), 0, 0);
             c.addView(sum);
@@ -1153,6 +1179,7 @@ public class MainActivity extends Activity {
             "金额字段 *_cents 单位是分（整数），*_yuan 单位是元；以 cents 为准。",
             "accounts.kind：balance=余额账号；credit=信用账号（owed_cents 已欠，credit_limit_cents 额度，statement_day 账单日，repayment_day 还款日）。",
             "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费。",
+            "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
             "账号和手机号的余额/欠款是导出时的当前值，导入时直接采用。")));
         return o.toString(2);
     }
@@ -1164,9 +1191,10 @@ public class MainActivity extends Activity {
             JSONObject t = txs().optJSONObject(i);
             String label = t.optString("kind");
             for (int k = 0; k < kinds.length; k++) if (kinds[k].equals(label)) label = labels[k];
+            if (isFreeTopup(t)) label = "免费活动充值";
             s.append(csv(t.optString("occurred_at_beijing"))).append(',')
              .append(label).append(',')
-             .append(csv(accountName(t.optLong("account_id")))).append(',')
+             .append(isFreeTopup(t) ? "" : csv(accountName(t.optLong("account_id")))).append(',')
              .append(t.isNull("to_account_id") ? "" : csv(accountName(t.optLong("to_account_id")))).append(',')
              .append(t.isNull("phone_id") ? "" : csv(phoneLabel(t.optLong("phone_id")))).append(',')
              .append(csv(t.optString("category"))).append(',')
@@ -1317,6 +1345,7 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         Spinner kindSp = null, accSp = null, toSp = null, phoneSp = null;
+        CheckBox freeCb = null;
         List<JSONObject> accs = allAccounts(null);
         List<JSONObject> fromAccs = allAccounts("balance");
         List<JSONObject> toAccs = allAccounts("credit");
@@ -1337,11 +1366,19 @@ public class MainActivity extends Activity {
             phoneSp = spinner(phNames, selIndex(phs, t.optLong("phone_id")));
             box.addView(fieldLabel("手机号")); box.addView(phoneSp);
         } else if (isTopup) {
-            title = "编辑充话费";
+            title = isFreeTopup(t) ? "编辑免费活动充值" : "编辑充话费";
+            freeCb = checkBox("免费活动充值（运营商赠送，不花钱）", isFreeTopup(t));
             accSp = spinner(namesWithArchived(accs), selIndex(accs, t.optLong("account_id")));
             phoneSp = spinner(phNames, selIndex(phs, t.optLong("phone_id")));
+            box.addView(freeCb);
             box.addView(fieldLabel("付款账号")); box.addView(accSp);
             box.addView(fieldLabel("充到手机号")); box.addView(phoneSp);
+            final Spinner fAccSp = accSp;
+            freeCb.setOnCheckedChangeListener((b, on) -> {
+                fAccSp.setEnabled(!on);
+                fAccSp.setAlpha(on ? 0.4f : 1f);
+            });
+            if (isFreeTopup(t)) { accSp.setEnabled(false); accSp.setAlpha(0.4f); }
         } else {
             title = "编辑账目";
             kindSp = spinner(Arrays.asList("支出", "收入"), "income".equals(kind) ? 1 : 0);
@@ -1360,6 +1397,7 @@ public class MainActivity extends Activity {
         box.addView(fieldLabel("备注")); box.addView(note);
         box.addView(fieldLabel("日期（北京时间）")); box.addView(date);
         final Spinner fKind = kindSp, fAcc = accSp, fTo = toSp, fPhone = phoneSp;
+        final CheckBox fFree = freeCb;
         AlertDialog[] holder = new AlertDialog[1];
         Button del = ghostBtn("删除这笔账", v -> styleDialog(new AlertDialog.Builder(this)
             .setTitle("删除这笔账？").setMessage("余额/欠款/话费影响会撤销，删除后可撤销恢复")
@@ -1385,6 +1423,9 @@ public class MainActivity extends Activity {
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对，未保存"); return; }
                 long ms = parseDateText(date.getText().toString());
                 if (ms < 0) { toast("日期格式不对，未保存"); return; }
+                if (isTopup && fFree != null && !fFree.isChecked() && accs.isEmpty()) {
+                    toast("没有付款账号，未保存"); return;
+                }
                 try {
                     applyTx(t, -1); // 先撤销旧影响
                     if (fKind != null) t.put("kind",
@@ -1395,7 +1436,10 @@ public class MainActivity extends Activity {
                     } else if ("phone_deduction".equals(kind)) {
                         t.put("phone_id", phs.get(fPhone.getSelectedItemPosition()).optLong("id"));
                     } else if (isTopup) {
-                        t.put("account_id", accs.get(fAcc.getSelectedItemPosition()).optLong("id"));
+                        boolean free = fFree != null && fFree.isChecked();
+                        if (free) t.put("free_topup", true); else t.remove("free_topup");
+                        t.put("account_id", free ? 0
+                            : accs.get(fAcc.getSelectedItemPosition()).optLong("id"));
                         t.put("phone_id", phs.get(fPhone.getSelectedItemPosition()).optLong("id"));
                     } else {
                         t.put("account_id", accs.get(fAcc.getSelectedItemPosition()).optLong("id"));
@@ -1403,6 +1447,10 @@ public class MainActivity extends Activity {
                     t.put("amount_cents", cents);
                     t.put("amount_yuan", cents / 100.0);
                     t.put("category", cat.getText().toString());
+                    if (isTopup && isFreeTopup(t)
+                            && (t.optString("category").isEmpty()
+                                || "话费充值".equals(t.optString("category"))))
+                        t.put("category", "免费活动充值");
                     t.put("note", note.getText().toString());
                     t.put("occurred_at", isoUtc(ms));
                     t.put("occurred_at_beijing", beijing(ms));
@@ -1633,19 +1681,40 @@ public class MainActivity extends Activity {
         holder[0] = pdlg;
         styleDialog(pdlg);
     }
+    CheckBox checkBox(String text, boolean checked) {
+        CheckBox c = new CheckBox(this);
+        c.setText(text); c.setTextSize(14); c.setTextColor(TEXT);
+        c.setChecked(checked);
+        c.setPadding(dp(4), dp(8), dp(4), dp(8));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(6); lp.bottomMargin = dp(6);
+        c.setLayoutParams(lp);
+        return c;
+    }
     void dialogTopup(JSONObject p) {
         List<JSONObject> accs = activeAccounts(null);
-        if (accs.isEmpty()) { toast("先添加账号"); return; }
         LinearLayout box = formBox();
+        CheckBox free = checkBox("免费活动充值（运营商赠送，不花钱）", false);
         Spinner accSp = spinner(names(accs), 0);
         EditText amt = input("充值金额（元）", "", true);
+        box.addView(free);
         box.addView(fieldLabel("付款账号")); box.addView(accSp); box.addView(amt);
+        free.setOnCheckedChangeListener((b, on) -> {
+            accSp.setEnabled(!on);
+            accSp.setAlpha(on ? 0.4f : 1f);
+        });
         styleDialog(new AlertDialog.Builder(this).setTitle("充话费 " + phoneLabel(p.optLong("id"))).setView(box)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
-                addTx("expense", accs.get(accSp.getSelectedItemPosition()).optLong("id"),
-                    null, p.optLong("id"), cents, "话费充值", "");
+                if (free.isChecked()) {
+                    addTx("expense", 0, null, p.optLong("id"), cents, "免费活动充值", "", true);
+                } else if (accs.isEmpty()) {
+                    toast("先添加账号，或勾选免费活动充值");
+                } else {
+                    addTx("expense", accs.get(accSp.getSelectedItemPosition()).optLong("id"),
+                        null, p.optLong("id"), cents, "话费充值", "");
+                }
             }).setNegativeButton("取消", null).create());
     }
     void dialogDeduct(JSONObject p) {

@@ -11,7 +11,7 @@
 - 账目筛选：关键词搜索、类型筛选、按月查看，筛选汇总与支出分类统计（Top 5）
 - 提醒：首页提示 7 天内到期的信用账号还款日、3 天内话费扣费且余额不够；备份页提示上次导出时间
 - 还款：从余额账号还到信用账号
-- 手机号：多个号码，话费余额、自定义月租、扣费日；充值选付款账号自动记支出；每月实际扣费单独记录，历史充值/扣费和累计可查，话费不够扣月租提醒
+- 手机号：多个号码，话费余额、自定义月租、扣费日；充值选付款账号自动记支出，也可勾「免费活动充值」（运营商赠送，只加话费余额、不记支出、不扣账号，累计充值里单独标其中免费活动）；每月实际扣费单独记录，历史充值/扣费和累计可查，话费不够扣月租提醒
 - 备份：JSON 全量导出/导入（系统文件选择器）、CSV 账目导出
 
 ## 数据格式（与 Muse 空间「记账本」互通）
@@ -19,7 +19,7 @@
 - `format`: `ji-zhang-ben-backup`，`format_version`: 1
 - `accounts[]`：id / name / kind(balance|credit) / subtype / balance_cents / owed_cents / credit_limit_cents / statement_day / repayment_day / archived（金额 *_cents 单位分，*_yuan 单位元，以 cents 为准）
 - `phones[]`：id / number / label / carrier / balance_cents / monthly_fee_cents / billing_day
-- `transactions[]`：id / kind(expense|income|repayment|phone_deduction) / account_id / to_account_id / phone_id / amount_cents / category / note / occurred_at(ISO UTC) / occurred_at_beijing
+- `transactions[]`：id / kind(expense|income|repayment|phone_deduction) / account_id / to_account_id / phone_id / amount_cents / category / note / occurred_at(ISO UTC) / occurred_at_beijing；可选 `free_topup:true`=免费活动充值（只加话费余额、不记支出、account_id=0），旧备份无此字段不受影响
 - 账号与话费余额是当前值，导入直接采用，不用账目重算
 - App 内部存储文件就是同一结构（files/jizhangben.json）
 
