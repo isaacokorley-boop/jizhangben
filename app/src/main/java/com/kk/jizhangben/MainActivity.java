@@ -2,8 +2,9 @@ package com.kk.jizhangben;
 
 import android.app.*;
 import android.content.*;
-import android.graphics.Color;
-import android.graphics.Typeface;
+import android.graphics.*;
+import android.graphics.drawable.*;
+import android.os.Build;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
@@ -21,12 +22,17 @@ import java.util.*;
  * 内部存储就是同一份 JSON 结构，导出/导入与空间互通。
  */
 public class MainActivity extends Activity {
-    // 蓝灰配色
-    static final int BG = 0xFFF2F5F9, CARD = 0xFFFFFFFF, PRIMARY = 0xFF2F5D8A,
-        TEXT = 0xFF1C2733, MUTED = 0xFF6B7A8D, RED = 0xFFD93A3A, GREEN = 0xFF1E9E5A,
-        LINE = 0xFFDCE4EE;
+    // 蓝灰设计系统（参考股票中心/欧易：蓝灰、首屏大字、红涨绿跌）
+    static final int BG = 0xFFEDF1F6, CARD = 0xFFFFFFFF, PRIMARY = 0xFF24507E,
+        PRIMARY_D = 0xFF173A5E, PRIMARY_L = 0xFF3E7CB1, CHIP = 0xFFE8F0F8,
+        TEXT = 0xFF16232F, MUTED = 0xFF71808F, FAINT = 0xFF9AA9B8,
+        RED = 0xFFD93A3A, GREEN = 0xFF15985C, AMBER = 0xFFE08A1E,
+        LINE = 0xFFE2E9F1, WHITE70 = 0xB3FFFFFF;
+    static final int[] AVATAR_COLORS = {0xFF24507E, 0xFF3E7CB1, 0xFF2E8B7A, 0xFF7A5EA8,
+        0xFFC2603E, 0xFF4A6FA5, 0xFF8A6D3B, 0xFF5B7C99};
     JSONObject data; // {accounts:[], phones:[], transactions:[]}
-    LinearLayout root, content;
+    LinearLayout root, content, navBar;
+    TextView fab;
     String tab = "home";
     File storeFile;
     static final int REQ_EXPORT_JSON = 1, REQ_EXPORT_CSV = 2, REQ_IMPORT = 3;
@@ -35,63 +41,220 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         storeFile = new File(getFilesDir(), "jizhangben.json");
         load();
+        getWindow().setStatusBarColor(PRIMARY_D);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        // 顶栏
+        // 顶栏：深蓝渐变 + 标题/日期
         LinearLayout top = new LinearLayout(this);
-        top.setBackgroundColor(PRIMARY);
-        top.setPadding(dp(16), dp(14), dp(16), dp(10));
-        TextView title = tv("记账本", 20, Color.WHITE, true);
-        top.addView(title);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackground(grad(PRIMARY_D, PRIMARY, 0));
+        top.setPadding(dp(20), dp(16), dp(20), dp(16));
+        LinearLayout tt = new LinearLayout(this);
+        tt.setOrientation(LinearLayout.VERTICAL);
+        tt.addView(tv("记账本", 21, Color.WHITE, true));
+        SimpleDateFormat df = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA);
+        df.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
+        TextView sub = tv(df.format(new Date()), 12, WHITE70, false);
+        sub.setPadding(0, dp(2), 0, 0);
+        tt.addView(sub);
+        top.addView(tt, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView badge = tv("本地账本", 11, Color.WHITE, true);
+        badge.setBackground(round(0x33FFFFFF, 20, 0));
+        badge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        top.addView(badge);
         root.addView(top);
-        // 内容
+        // 内容 + 悬浮记账按钮
+        FrameLayout frame = new FrameLayout(this);
         ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(12), dp(12), dp(12), dp(12));
+        content.setPadding(dp(16), dp(16), dp(16), dp(96));
         sv.addView(content);
-        root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
-        // 底栏
-        LinearLayout bar = new LinearLayout(this);
-        bar.setBackgroundColor(CARD);
-        String[][] tabs = {{"home","首页"},{"tx","账目"},{"accounts","账号"},{"phones","话费"},{"backup","备份"}};
+        frame.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        fab = tv("＋", 28, Color.WHITE, false);
+        fab.setGravity(Gravity.CENTER);
+        fab.setBackground(round(PRIMARY, 30, 0));
+        fab.setElevation(dp(6));
+        fab.setOnClickListener(v -> dialogTx(null));
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(dp(58), dp(58));
+        flp.gravity = Gravity.BOTTOM | Gravity.END;
+        flp.setMargins(0, 0, dp(18), dp(18));
+        frame.addView(fab, flp);
+        root.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
+        // 底栏导航
+        navBar = new LinearLayout(this);
+        navBar.setBackgroundColor(CARD);
+        navBar.setPadding(dp(8), dp(6), dp(8), dp(8));
+        navBar.setElevation(dp(8));
+        String[][] tabs = {{"home","⌂","首页"},{"tx","☰","账目"},{"accounts","▦","账号"},
+            {"phones","☎","话费"},{"backup","⇅","备份"}};
         for (String[] t : tabs) {
-            Button btn = new Button(this);
-            btn.setText(t[1]); btn.setTag(t[0]);
-            btn.setBackgroundColor(Color.TRANSPARENT);
-            btn.setOnClickListener(v -> { tab = t[0]; render(); });
-            bar.addView(btn, new LinearLayout.LayoutParams(0, dp(52), 1));
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setTag(t[0]);
+            TextView icon = tv(t[1], 19, MUTED, false);
+            icon.setGravity(Gravity.CENTER);
+            TextView label = tv(t[2], 11, MUTED, false);
+            label.setGravity(Gravity.CENTER);
+            item.addView(icon); item.addView(label);
+            item.setPadding(0, dp(5), 0, dp(5));
+            item.setOnClickListener(v -> { tab = t[0]; render(); });
+            navBar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
         }
-        root.addView(bar);
+        root.addView(navBar);
         setContentView(root);
         render();
     }
 
-    int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density); }
+    int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density + 0.5f); }
     TextView tv(String s, int sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s); t.setTextSize(sp); t.setTextColor(color);
+        t.setIncludeFontPadding(false);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
+    }
+    GradientDrawable round(int color, int radiusDp, int strokeColor) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) g.setStroke(Math.max(1, dp(1) / 2), strokeColor);
+        return g;
+    }
+    GradientDrawable grad(int c1, int c2, int radiusDp) {
+        GradientDrawable g = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR, new int[]{c1, c2});
+        g.setCornerRadius(dp(radiusDp));
+        return g;
     }
     LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackgroundColor(CARD);
-        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        c.setBackground(round(CARD, 18, LINE));
+        c.setElevation(dp(1));
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.bottomMargin = dp(10);
+        lp.bottomMargin = dp(14);
         c.setLayoutParams(lp);
         return c;
     }
-    Button btn(String s, View.OnClickListener l) {
+    TextView sectionTitle(String s) {
+        TextView t = tv(s, 16, TEXT, true);
+        t.setPadding(0, 0, 0, dp(10));
+        return t;
+    }
+    View divider() {
+        View v = new View(this);
+        v.setBackgroundColor(LINE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1) / 2));
+        lp.setMargins(0, dp(4), 0, dp(4));
+        v.setLayoutParams(lp);
+        return v;
+    }
+    TextView chip(String s, int bg, int fg) {
+        TextView t = tv(s, 11, fg, true);
+        t.setBackground(round(bg, 20, 0));
+        t.setPadding(dp(8), dp(3), dp(8), dp(3));
+        return t;
+    }
+    TextView avatar(String name) {
+        String ch = name == null || name.isEmpty() ? "账" : name.substring(0, 1);
+        int color = AVATAR_COLORS[Math.abs(name == null ? 0 : name.hashCode()) % AVATAR_COLORS.length];
+        TextView t = tv(ch, 16, Color.WHITE, true);
+        t.setGravity(Gravity.CENTER);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL); g.setColor(color);
+        t.setBackground(g);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        lp.rightMargin = dp(12);
+        t.setLayoutParams(lp);
+        return t;
+    }
+    /** 圆角进度条：欠款占额度比例，越高越红 */
+    View progress(long value, long max) {
+        final float ratio = max > 0 ? Math.min(1f, (float) value / max) : 0f;
+        View v = new View(this) {
+            @Override protected void onDraw(Canvas cv) {
+                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                float r = getHeight() / 2f;
+                p.setColor(CHIP);
+                cv.drawRoundRect(new RectF(0, 0, getWidth(), getHeight()), r, r, p);
+                if (ratio > 0) {
+                    p.setColor(ratio > 0.8f ? RED : ratio > 0.5f ? AMBER : PRIMARY_L);
+                    cv.drawRoundRect(new RectF(0, 0,
+                        Math.max(getHeight(), getWidth() * ratio), getHeight()), r, r, p);
+                }
+            }
+        };
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(7));
+        lp.topMargin = dp(8);
+        v.setLayoutParams(lp);
+        return v;
+    }
+    Button btn(String s, View.OnClickListener l) { return styledBtn(s, true, l); }
+    Button ghostBtn(String s, View.OnClickListener l) { return styledBtn(s, false, l); }
+    Button styledBtn(String s, boolean primary, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(s); b.setOnClickListener(l);
-        b.setBackgroundColor(PRIMARY); b.setTextColor(Color.WHITE);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(46));
-        lp.bottomMargin = dp(8); b.setLayoutParams(lp);
+        b.setText(s); b.setTextSize(15);
+        b.setAllCaps(false);
+        b.setOnClickListener(l);
+        if (primary) {
+            b.setBackground(grad(PRIMARY, PRIMARY_L, 14));
+            b.setTextColor(Color.WHITE);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setElevation(dp(2));
+        } else {
+            b.setBackground(round(CARD, 14, LINE));
+            b.setTextColor(PRIMARY);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(50));
+        lp.bottomMargin = dp(10); b.setLayoutParams(lp);
         return b;
+    }
+    Button smallBtn(String s, boolean primary, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(s); b.setTextSize(13); b.setAllCaps(false);
+        b.setOnClickListener(l);
+        if (primary) {
+            b.setBackground(round(PRIMARY, 20, 0));
+            b.setTextColor(Color.WHITE); b.setTypeface(Typeface.DEFAULT_BOLD);
+        } else {
+            b.setBackground(round(CHIP, 20, 0));
+            b.setTextColor(PRIMARY);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1);
+        lp.rightMargin = dp(8);
+        b.setLayoutParams(lp);
+        return b;
+    }
+    LinearLayout emptyState(String glyph, String text) {
+        LinearLayout e = new LinearLayout(this);
+        e.setOrientation(LinearLayout.VERTICAL);
+        e.setGravity(Gravity.CENTER);
+        e.setPadding(0, dp(18), 0, dp(18));
+        TextView g = tv(glyph, 34, FAINT, false);
+        g.setGravity(Gravity.CENTER);
+        TextView t = tv(text, 13, MUTED, false);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, dp(8), 0, 0);
+        e.addView(g); e.addView(t);
+        return e;
+    }
+    void styleDialog(AlertDialog d) {
+        d.show();
+        if (d.getWindow() != null) {
+            d.getWindow().setBackgroundDrawable(round(CARD, 20, 0));
+        }
+        Button pos = d.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (pos != null) { pos.setTextColor(PRIMARY); pos.setTypeface(Typeface.DEFAULT_BOLD); }
+        Button neg = d.getButton(AlertDialog.BUTTON_NEGATIVE);
+        if (neg != null) neg.setTextColor(MUTED);
+        Button neu = d.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (neu != null) neu.setTextColor(AMBER);
     }
     String yuan(long cents) {
         return String.format(Locale.CHINA, "¥%,.2f", cents / 100.0);
@@ -236,6 +399,16 @@ public class MainActivity extends Activity {
     // ---------- 渲染 ----------
     void render() {
         content.removeAllViews();
+        for (int i = 0; i < navBar.getChildCount(); i++) {
+            LinearLayout item = (LinearLayout) navBar.getChildAt(i);
+            boolean sel = tab.equals(item.getTag());
+            item.setBackground(sel ? round(CHIP, 14, 0) : null);
+            ((TextView) item.getChildAt(0)).setTextColor(sel ? PRIMARY : FAINT);
+            TextView label = (TextView) item.getChildAt(1);
+            label.setTextColor(sel ? PRIMARY : MUTED);
+            label.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        }
+        fab.setVisibility("home".equals(tab) || "tx".equals(tab) ? View.VISIBLE : View.GONE);
         switch (tab) {
             case "home": renderHome(); break;
             case "tx": renderTx(); break;
@@ -277,116 +450,226 @@ public class MainActivity extends Activity {
         return new long[]{exp, inc};
     }
     void renderHome() {
-        LinearLayout c = card();
-        c.addView(tv("净资产（余额 − 欠款）", 13, MUTED, false));
-        c.addView(tv(yuan(totalBalance() - totalOwed()), 34, TEXT, true));
+        // 主卡：渐变蓝 + 净资产大字
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setBackground(grad(PRIMARY_D, PRIMARY_L, 22));
+        hero.setElevation(dp(4));
+        hero.setPadding(dp(22), dp(20), dp(22), dp(20));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+        hlp.bottomMargin = dp(14);
+        hero.setLayoutParams(hlp);
+        long net = totalBalance() - totalOwed();
+        hero.addView(tv("净资产（余额 − 欠款）", 13, WHITE70, false));
+        TextView big = tv(yuan(net), 38, Color.WHITE, true);
+        big.setPadding(0, dp(6), 0, dp(2));
+        hero.addView(big);
+        hero.addView(tv(net >= 0 ? "资产为正，继续保持" : "欠款大于余额，注意还款",
+            12, WHITE70, false));
+        content.addView(hero);
+        // 四格指标 2x2
         long[] ms = monthSums();
-        LinearLayout row = new LinearLayout(this);
         String[][] cells = {
-            {"总余额", yuan(totalBalance())}, {"总欠款", yuan(totalOwed())},
-            {"本月支出", yuan(ms[0])}, {"本月收入", yuan(ms[1])}};
-        for (String[] cell : cells) {
-            LinearLayout col = new LinearLayout(this);
-            col.setOrientation(LinearLayout.VERTICAL);
-            col.addView(tv(cell[0], 12, MUTED, false));
-            col.addView(tv(cell[1], 15, TEXT, true));
-            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            {"总余额", yuan(totalBalance()), String.valueOf(TEXT)},
+            {"总欠款", yuan(totalOwed()), String.valueOf(totalOwed() > 0 ? GREEN : TEXT)},
+            {"本月支出", yuan(ms[0]), String.valueOf(GREEN)},
+            {"本月收入", yuan(ms[1]), String.valueOf(RED)}};
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = new LinearLayout(this);
+            for (int col = 0; col < 2; col++) {
+                String[] cell = cells[r * 2 + col];
+                LinearLayout m = new LinearLayout(this);
+                m.setOrientation(LinearLayout.VERTICAL);
+                m.setBackground(round(CARD, 16, LINE));
+                m.setElevation(dp(1));
+                m.setPadding(dp(16), dp(14), dp(16), dp(14));
+                m.addView(tv(cell[0], 12, MUTED, false));
+                TextView v = tv(cell[1], 19, Integer.parseInt(cell[2]), true);
+                v.setPadding(0, dp(5), 0, 0);
+                m.addView(v);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+                lp.bottomMargin = dp(10);
+                if (col == 0) lp.rightMargin = dp(10);
+                m.setLayoutParams(lp);
+                row.addView(m);
+            }
+            content.addView(row);
         }
-        c.addView(row);
-        content.addView(c);
-        content.addView(btn("＋ 记一笔", v -> dialogTx(null)));
-        content.addView(btn("还款", v -> dialogRepay()));
+        // 快捷操作
+        LinearLayout ops = new LinearLayout(this);
+        Button b1 = smallBtn("＋ 记一笔", true, v -> dialogTx(null));
+        Button b2 = smallBtn("还款", false, v -> dialogRepay());
+        b2.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
+        b1.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
+        ((LinearLayout.LayoutParams) b1.getLayoutParams()).rightMargin = dp(10);
+        ops.addView(b1); ops.addView(b2);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-1, -2);
+        olp.bottomMargin = dp(14);
+        ops.setLayoutParams(olp);
+        content.addView(ops);
+        // 账号
         LinearLayout ac = card();
-        ac.addView(tv("账号", 16, TEXT, true));
-        if (accounts().length() == 0) ac.addView(tv("还没有账号，去「账号」页一键添加", 14, MUTED, false));
+        ac.addView(sectionTitle("账号"));
+        boolean anyAcc = false;
         for (int i = 0; i < accounts().length(); i++) {
             JSONObject a = accounts().optJSONObject(i);
             if (a.optBoolean("archived")) continue;
+            if (anyAcc) ac.addView(divider());
             ac.addView(accountRow(a));
+            anyAcc = true;
         }
+        if (!anyAcc) ac.addView(emptyState("▦", "还没有账号\n去「账号」页一键添加常用账号"));
         content.addView(ac);
+        // 话费
         LinearLayout pc = card();
-        pc.addView(tv("话费", 16, TEXT, true));
-        if (phones().length() == 0) pc.addView(tv("还没有手机号，去「话费」页添加", 14, MUTED, false));
+        pc.addView(sectionTitle("话费"));
+        if (phones().length() == 0) pc.addView(emptyState("☎", "还没有手机号\n去「话费」页添加"));
         for (int i = 0; i < phones().length(); i++) {
             JSONObject p = phones().optJSONObject(i);
-            String warn = p.optLong("monthly_fee_cents") > 0
-                && p.optLong("balance_cents") < p.optLong("monthly_fee_cents") ? "  ⚠不够扣月租" : "";
-            pc.addView(tv(phoneLabel(p.optLong("id")) + "　" + yuan(p.optLong("balance_cents")) + warn,
-                15, warn.isEmpty() ? TEXT : RED, false));
+            if (i > 0) pc.addView(divider());
+            boolean warn = p.optLong("monthly_fee_cents") > 0
+                && p.optLong("balance_cents") < p.optLong("monthly_fee_cents");
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(6), 0, dp(6));
+            row.addView(avatar(p.optString("label").isEmpty()
+                ? p.optString("number") : p.optString("label")));
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            mid.addView(tv(phoneLabel(p.optLong("id")), 15, TEXT, true));
+            TextView sub = tv(warn ? "⚠ 不够扣月租" : "月租 " + yuan(p.optLong("monthly_fee_cents")),
+                12, warn ? RED : MUTED, false);
+            sub.setPadding(0, dp(3), 0, 0);
+            mid.addView(sub);
+            row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(tv(yuan(p.optLong("balance_cents")), 16, warn ? RED : TEXT, true));
+            pc.addView(row);
         }
         content.addView(pc);
     }
     View accountRow(JSONObject a) {
         LinearLayout r = new LinearLayout(this);
         r.setOrientation(LinearLayout.VERTICAL);
-        r.setPadding(0, dp(6), 0, dp(6));
+        r.setPadding(0, dp(7), 0, dp(7));
         boolean credit = "credit".equals(a.optString("kind"));
-        String right = credit ? "欠 " + yuan(a.optLong("owed_cents")) : yuan(a.optLong("balance_cents"));
         LinearLayout line = new LinearLayout(this);
-        TextView name = tv(a.optString("name") + (credit ? "（信用）" : ""), 15, TEXT, false);
-        line.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-        line.addView(tv(right, 15, credit && a.optLong("owed_cents") > 0 ? GREEN : TEXT, true));
-        r.addView(line);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        line.addView(avatar(a.optString("name")));
+        LinearLayout mid = new LinearLayout(this);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        nameRow.addView(tv(a.optString("name"), 15, TEXT, true));
+        TextView tag = chip(credit ? "信用" : "余额",
+            credit ? 0xFFF3E4D8 : CHIP, credit ? 0xFFB06A1E : PRIMARY);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
+        tlp.leftMargin = dp(8);
+        tag.setLayoutParams(tlp);
+        nameRow.addView(tag);
+        mid.addView(nameRow);
         if (credit) {
             long limit = a.optLong("credit_limit_cents");
-            String sub = (limit > 0 ? "额度 " + yuan(limit) + "　" : "")
-                + (a.isNull("statement_day") ? "" : "账单日 " + a.optInt("statement_day") + "号　")
-                + (a.isNull("repayment_day") ? "" : "还款日 " + a.optInt("repayment_day") + "号");
-            if (!sub.isEmpty()) r.addView(tv(sub, 12, MUTED, false));
-            if (limit > 0) {
-                ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-                pb.setMax(100);
-                pb.setProgress((int) Math.min(100, a.optLong("owed_cents") * 100 / limit));
-                r.addView(pb);
+            String sub = (limit > 0 ? "额度 " + yuan(limit) : "")
+                + (a.isNull("statement_day") ? "" : "　账单日 " + a.optInt("statement_day") + "号")
+                + (a.isNull("repayment_day") ? "" : "　还款日 " + a.optInt("repayment_day") + "号");
+            if (!sub.trim().isEmpty()) {
+                TextView st = tv(sub.trim(), 12, MUTED, false);
+                st.setPadding(0, dp(3), 0, 0);
+                mid.addView(st);
             }
+        } else if (!a.optString("subtype").isEmpty()) {
+            TextView st = tv(a.optString("subtype"), 12, MUTED, false);
+            st.setPadding(0, dp(3), 0, 0);
+            mid.addView(st);
         }
+        line.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setGravity(Gravity.END);
+        if (credit) right.addView(tv("已欠", 11, MUTED, false));
+        TextView amt = tv(yuan(credit ? a.optLong("owed_cents") : a.optLong("balance_cents")),
+            16, credit && a.optLong("owed_cents") > 0 ? GREEN : TEXT, true);
+        amt.setPadding(0, dp(2), 0, 0);
+        right.addView(amt);
+        line.addView(right);
+        r.addView(line);
+        if (credit && a.optLong("credit_limit_cents") > 0)
+            r.addView(progress(a.optLong("owed_cents"), a.optLong("credit_limit_cents")));
         return r;
     }
 
     // ---------- 账目 ----------
     void renderTx() {
-        content.addView(btn("＋ 记一笔", v -> dialogTx(null)));
-        content.addView(btn("还款", v -> dialogRepay()));
+        LinearLayout ops = new LinearLayout(this);
+        Button b1 = smallBtn("＋ 记一笔", true, v -> dialogTx(null));
+        Button b2 = smallBtn("还款", false, v -> dialogRepay());
+        b1.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
+        ((LinearLayout.LayoutParams) b1.getLayoutParams()).rightMargin = dp(10);
+        b2.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
+        ops.addView(b1); ops.addView(b2);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-1, -2);
+        olp.bottomMargin = dp(14);
+        ops.setLayoutParams(olp);
+        content.addView(ops);
         LinearLayout c = card();
-        c.addView(tv("全部账目（点一条可删除并撤销影响）", 16, TEXT, true));
-        if (txs().length() == 0) c.addView(tv("还没有账目", 14, MUTED, false));
+        c.addView(sectionTitle("全部账目"));
+        c.addView(tv("点一条可删除并撤销对余额/欠款/话费的影响", 12, FAINT, false));
+        if (txs().length() == 0) c.addView(emptyState("☰", "还没有账目\n点右下角 ＋ 记第一笔"));
         for (int i = txs().length() - 1; i >= 0; i--) {
             JSONObject t = txs().optJSONObject(i);
             String kind = t.optString("kind");
-            String label, amt; int color;
+            String label, amt, glyph; int color, glyphBg;
             switch (kind) {
-                case "income": label = "收入"; amt = "+" + yuan(t.optLong("amount_cents")); color = RED; break;
+                case "income":
+                    label = "收入 · " + accountName(t.optLong("account_id"));
+                    amt = "+" + yuan(t.optLong("amount_cents")); color = RED;
+                    glyph = "＋"; glyphBg = 0xFFFBE9E9; break;
                 case "repayment":
-                    label = "还款 " + accountName(t.optLong("account_id")) + "→"
+                    label = "还款 " + accountName(t.optLong("account_id")) + " → "
                         + accountName(t.optLong("to_account_id"));
-                    amt = yuan(t.optLong("amount_cents")); color = TEXT; break;
+                    amt = yuan(t.optLong("amount_cents")); color = PRIMARY;
+                    glyph = "↩"; glyphBg = CHIP; break;
                 case "phone_deduction":
-                    label = "话费扣费 " + phoneLabel(t.optLong("phone_id"));
-                    amt = "-" + yuan(t.optLong("amount_cents")); color = GREEN; break;
-                default:
-                    label = "支出 " + accountName(t.optLong("account_id"))
-                        + (t.isNull("phone_id") ? "" : " 充话费 " + phoneLabel(t.optLong("phone_id")));
+                    label = "话费扣费 · " + phoneLabel(t.optLong("phone_id"));
                     amt = "-" + yuan(t.optLong("amount_cents")); color = GREEN;
+                    glyph = "☎"; glyphBg = 0xFFE4F3EC; break;
+                default:
+                    label = (t.isNull("phone_id") ? "支出 · " + accountName(t.optLong("account_id"))
+                        : "充话费 · " + phoneLabel(t.optLong("phone_id")));
+                    amt = "-" + yuan(t.optLong("amount_cents")); color = GREEN;
+                    glyph = "－"; glyphBg = 0xFFE4F3EC;
             }
             String sub = t.optString("occurred_at_beijing");
             if (!t.optString("category").isEmpty()) sub += "　" + t.optString("category");
             if (!t.optString("note").isEmpty()) sub += "　" + t.optString("note");
+            if (i < txs().length() - 1) c.addView(divider());
             LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(0, dp(6), 0, dp(6));
-            LinearLayout line = new LinearLayout(this);
-            line.addView(tv(label, 15, TEXT, false), new LinearLayout.LayoutParams(0, -2, 1));
-            line.addView(tv(amt, 15, color, true));
-            row.addView(line);
-            row.addView(tv(sub, 12, MUTED, false));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(8), 0, dp(8));
+            TextView g = tv(glyph, 15, color, true);
+            g.setGravity(Gravity.CENTER);
+            GradientDrawable og = new GradientDrawable();
+            og.setShape(GradientDrawable.OVAL); og.setColor(glyphBg);
+            g.setBackground(og);
+            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(38), dp(38));
+            glp.rightMargin = dp(12);
+            g.setLayoutParams(glp);
+            row.addView(g);
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            mid.addView(tv(label, 15, TEXT, false));
+            TextView st = tv(sub, 12, MUTED, false);
+            st.setPadding(0, dp(3), 0, 0);
+            mid.addView(st);
+            row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(tv(amt, 16, color, true));
             final int idx = i;
-            row.setOnClickListener(v -> new AlertDialog.Builder(this)
+            row.setOnClickListener(v -> styleDialog(new AlertDialog.Builder(this)
                 .setTitle("删除这笔账？").setMessage("余额/欠款/话费影响会撤销")
                 .setPositiveButton("删除", (d, w) -> {
                     try { applyTx(txs().optJSONObject(idx), -1); txs().remove(idx); save(); render(); }
                     catch (Exception e) { toast("删除失败"); }
-                }).setNegativeButton("取消", null).show());
+                }).setNegativeButton("取消", null).create()));
             c.addView(row);
         }
         content.addView(c);
@@ -394,15 +677,20 @@ public class MainActivity extends Activity {
 
     // ---------- 账号 ----------
     void renderAccounts() {
-        content.addView(btn("一键补齐常用账号", v -> { addCommon(); }));
-        content.addView(btn("＋ 添加账号", v -> dialogAccount(null)));
+        content.addView(btn("一键补齐常用账号", v -> addCommon()));
+        content.addView(ghostBtn("＋ 添加账号", v -> dialogAccount(null)));
         LinearLayout c = card();
-        c.addView(tv("账号（点一个修改/归档/删除）", 16, TEXT, true));
+        c.addView(sectionTitle("我的账号"));
+        c.addView(tv("点一个账号可修改金额/额度、归档", 12, FAINT, false));
+        if (accounts().length() == 0)
+            c.addView(emptyState("▦", "还没有账号\n一键补齐微信/支付宝/储蓄卡/花呗/白条/信用卡"));
         for (int i = 0; i < accounts().length(); i++) {
             JSONObject a = accounts().optJSONObject(i);
+            if (i > 0) c.addView(divider());
             View row = accountRow(a);
             if (a.optBoolean("archived")) {
-                ((LinearLayout) row).addView(tv("已归档（不计入总资产）", 12, MUTED, false));
+                row.setAlpha(0.45f);
+                ((LinearLayout) row).addView(chip("已归档 · 不计入总资产", CHIP, MUTED));
             }
             row.setOnClickListener(v -> dialogAccount(a));
             c.addView(row);
@@ -443,20 +731,48 @@ public class MainActivity extends Activity {
     // ---------- 话费 ----------
     void renderPhones() {
         content.addView(btn("＋ 添加手机号", v -> dialogPhone(null)));
+        if (phones().length() == 0) {
+            LinearLayout c = card();
+            c.addView(emptyState("☎", "还没有手机号\n添加后可记话费余额、月租和每月扣费"));
+            content.addView(c);
+        }
         for (int i = 0; i < phones().length(); i++) {
             JSONObject p = phones().optJSONObject(i);
             LinearLayout c = card();
-            c.addView(tv(phoneLabel(p.optLong("id"))
-                + (p.optString("carrier").isEmpty() ? "" : "（" + p.optString("carrier") + "）"),
-                16, TEXT, true));
-            String warn = p.optLong("monthly_fee_cents") > 0
-                && p.optLong("balance_cents") < p.optLong("monthly_fee_cents") ? "  ⚠不够扣月租" : "";
-            c.addView(tv("话费余额 " + yuan(p.optLong("balance_cents")) + warn, 15,
-                warn.isEmpty() ? TEXT : RED, true));
-            c.addView(tv("月租 " + yuan(p.optLong("monthly_fee_cents"))
-                + (p.isNull("billing_day") ? "" : "　每月 " + p.optInt("billing_day") + " 号扣费"),
-                13, MUTED, false));
-            // 历史：充值与每月扣费
+            LinearLayout head = new LinearLayout(this);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(avatar(p.optString("label").isEmpty()
+                ? p.optString("number") : p.optString("label")));
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            mid.addView(tv(phoneLabel(p.optLong("id")), 16, TEXT, true));
+            String meta = (p.optString("carrier").isEmpty() ? "" : p.optString("carrier") + "　")
+                + "月租 " + yuan(p.optLong("monthly_fee_cents"))
+                + (p.isNull("billing_day") ? "" : "　每月 " + p.optInt("billing_day") + " 号扣费");
+            TextView mt = tv(meta, 12, MUTED, false);
+            mt.setPadding(0, dp(3), 0, 0);
+            mid.addView(mt);
+            head.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
+            boolean warn = p.optLong("monthly_fee_cents") > 0
+                && p.optLong("balance_cents") < p.optLong("monthly_fee_cents");
+            LinearLayout right = new LinearLayout(this);
+            right.setOrientation(LinearLayout.VERTICAL);
+            right.setGravity(Gravity.END);
+            right.addView(tv("话费余额", 11, MUTED, false));
+            TextView bal = tv(yuan(p.optLong("balance_cents")), 18, warn ? RED : TEXT, true);
+            bal.setPadding(0, dp(2), 0, 0);
+            right.addView(bal);
+            head.addView(right);
+            c.addView(head);
+            if (warn) {
+                TextView w = tv("⚠ 余额不够扣下月月租，记得充值", 12, RED, true);
+                w.setBackground(round(0xFFFBE9E9, 10, 0));
+                w.setPadding(dp(10), dp(7), dp(10), dp(7));
+                LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, -2);
+                wlp.topMargin = dp(12);
+                w.setLayoutParams(wlp);
+                c.addView(w);
+            }
             long topSum = 0, dedSum = 0;
             StringBuilder hist = new StringBuilder();
             for (int j = txs().length() - 1; j >= 0; j--) {
@@ -465,7 +781,7 @@ public class MainActivity extends Activity {
                 if ("expense".equals(t.optString("kind"))) {
                     topSum += t.optLong("amount_cents");
                     hist.append("充值 ").append(yuan(t.optLong("amount_cents")))
-                        .append("（").append(accountName(t.optLong("account_id"))).append("）")
+                        .append("（").append(accountName(t.optLong("account_id"))).append("）　")
                         .append(t.optString("occurred_at_beijing")).append("\n");
                 } else if ("phone_deduction".equals(t.optString("kind"))) {
                     dedSum += t.optLong("amount_cents");
@@ -473,18 +789,29 @@ public class MainActivity extends Activity {
                         .append("　").append(t.optString("occurred_at_beijing")).append("\n");
                 }
             }
-            c.addView(tv("累计充值 " + yuan(topSum) + "　累计扣费 " + yuan(dedSum), 13, MUTED, false));
-            if (hist.length() > 0) c.addView(tv(hist.toString().trim(), 13, TEXT, false));
+            TextView sum = tv("累计充值 " + yuan(topSum) + "　·　累计扣费 " + yuan(dedSum),
+                12, MUTED, false);
+            sum.setPadding(0, dp(12), 0, 0);
+            c.addView(sum);
+            if (hist.length() > 0) {
+                TextView h = tv(hist.toString().trim(), 13, TEXT, false);
+                h.setLineSpacing(dp(4), 1f);
+                h.setBackground(round(BG, 12, 0));
+                h.setPadding(dp(12), dp(10), dp(12), dp(10));
+                LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
+                hlp.topMargin = dp(10);
+                h.setLayoutParams(hlp);
+                c.addView(h);
+            }
             LinearLayout row = new LinearLayout(this);
-            Button b1 = new Button(this); b1.setText("充值");
-            b1.setOnClickListener(v -> dialogTopup(p));
-            Button b2 = new Button(this); b2.setText("记本月扣费");
-            b2.setOnClickListener(v -> dialogDeduct(p));
-            Button b3 = new Button(this); b3.setText("修改");
-            b3.setOnClickListener(v -> dialogPhone(p));
-            row.addView(b1, new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(b2, new LinearLayout.LayoutParams(0, -2, 1));
-            row.addView(b3, new LinearLayout.LayoutParams(0, -2, 1));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.topMargin = dp(14);
+            row.setLayoutParams(rlp);
+            row.addView(smallBtn("充值", true, v -> dialogTopup(p)));
+            row.addView(smallBtn("记本月扣费", false, v -> dialogDeduct(p)));
+            Button b3 = smallBtn("修改", false, v -> dialogPhone(p));
+            ((LinearLayout.LayoutParams) b3.getLayoutParams()).rightMargin = 0;
+            row.addView(b3);
             c.addView(row);
             content.addView(c);
         }
@@ -493,15 +820,38 @@ public class MainActivity extends Activity {
     // ---------- 备份 ----------
     void renderBackup() {
         LinearLayout c = card();
-        c.addView(tv("备份与迁移", 16, TEXT, true));
-        c.addView(tv("JSON 备份与 Muse 空间「记账本」格式完全相同（format_version=1），"
-            + "空间导出的文件可直接导入本 App，本 App 导出的也能导回空间。", 13, MUTED, false));
-        c.addView(tv("现有数据：账号 " + accounts().length() + " 个，手机号 " + phones().length()
-            + " 个，账目 " + txs().length() + " 笔", 14, TEXT, false));
+        c.addView(sectionTitle("备份与迁移"));
+        TextView desc = tv("JSON 备份与 Muse 空间「记账本」格式完全相同（format_version=1），"
+            + "空间导出的文件可直接导入本 App，本 App 导出的也能导回空间，换软件不丢账。",
+            13, MUTED, false);
+        desc.setLineSpacing(dp(4), 1f);
+        c.addView(desc);
+        LinearLayout stats = new LinearLayout(this);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = dp(14);
+        stats.setLayoutParams(slp);
+        String[][] cells = {{"账号", accounts().length() + " 个"},
+            {"手机号", phones().length() + " 个"}, {"账目", txs().length() + " 笔"}};
+        for (int i = 0; i < cells.length; i++) {
+            LinearLayout m = new LinearLayout(this);
+            m.setOrientation(LinearLayout.VERTICAL);
+            m.setGravity(Gravity.CENTER);
+            m.setBackground(round(BG, 12, 0));
+            m.setPadding(0, dp(12), 0, dp(12));
+            m.addView(tv(cells[i][1], 17, TEXT, true));
+            TextView lb = tv(cells[i][0], 11, MUTED, false);
+            lb.setPadding(0, dp(3), 0, 0);
+            m.addView(lb);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+            if (i < cells.length - 1) lp.rightMargin = dp(10);
+            m.setLayoutParams(lp);
+            stats.addView(m);
+        }
+        c.addView(stats);
         content.addView(c);
         content.addView(btn("导出 JSON 全量备份", v -> pickCreate("记账本备份.json", "application/json", REQ_EXPORT_JSON)));
-        content.addView(btn("导出 CSV 账目", v -> pickCreate("记账本账目.csv", "text/csv", REQ_EXPORT_CSV)));
-        content.addView(btn("导入 JSON 备份（覆盖现有数据）", v -> {
+        content.addView(ghostBtn("导出 CSV 账目（Excel 可开）", v -> pickCreate("记账本账目.csv", "text/csv", REQ_EXPORT_CSV)));
+        content.addView(ghostBtn("导入 JSON 备份（覆盖现有数据）", v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
             startActivityForResult(i, REQ_IMPORT);
@@ -591,7 +941,7 @@ public class MainActivity extends Activity {
                         || o.optJSONArray("transactions") == null) {
                     toast("不是记账本备份文件，未导入"); return;
                 }
-                new AlertDialog.Builder(this).setTitle("导入备份？")
+                styleDialog(new AlertDialog.Builder(this).setTitle("导入备份？")
                     .setMessage("将覆盖现有数据：账号 " + o.optJSONArray("accounts").length()
                         + " 个，手机号 " + o.optJSONArray("phones").length()
                         + " 个，账目 " + o.optJSONArray("transactions").length() + " 笔")
@@ -603,7 +953,7 @@ public class MainActivity extends Activity {
                             nd.put("transactions", o.optJSONArray("transactions"));
                             data = nd; save(); render(); toast("导入成功");
                         } catch (Exception e) { toast("导入失败"); }
-                    }).setNegativeButton("取消", null).show();
+                    }).setNegativeButton("取消", null).create());
             }
         } catch (Exception e) { toast("操作失败：" + e.getMessage()); }
     }
@@ -612,6 +962,13 @@ public class MainActivity extends Activity {
     EditText input(String hint, String val, boolean number) {
         EditText e = new EditText(this);
         e.setHint(hint); e.setText(val);
+        e.setTextSize(15); e.setTextColor(TEXT);
+        e.setHintTextColor(FAINT);
+        e.setBackground(round(BG, 12, LINE));
+        e.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(6); lp.bottomMargin = dp(6);
+        e.setLayoutParams(lp);
         if (number) e.setInputType(InputType.TYPE_CLASS_NUMBER
             | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
         return e;
@@ -619,8 +976,24 @@ public class MainActivity extends Activity {
     Spinner spinner(List<String> items, int sel) {
         Spinner s = new Spinner(this);
         s.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, items));
+        s.setBackground(round(BG, 12, LINE));
+        s.setPadding(dp(10), dp(6), dp(10), dp(6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
+        lp.topMargin = dp(6); lp.bottomMargin = dp(6);
+        s.setLayoutParams(lp);
         if (sel >= 0 && sel < items.size()) s.setSelection(sel);
         return s;
+    }
+    LinearLayout formBox() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(4));
+        return box;
+    }
+    TextView fieldLabel(String s) {
+        TextView t = tv(s, 12, MUTED, true);
+        t.setPadding(0, dp(8), 0, 0);
+        return t;
     }
     List<JSONObject> activeAccounts(String kindFilter) {
         List<JSONObject> r = new ArrayList<>();
@@ -640,52 +1013,46 @@ public class MainActivity extends Activity {
     void dialogTx(Long phoneId) {
         List<JSONObject> accs = activeAccounts(null);
         if (accs.isEmpty()) { toast("先去「账号」页添加账号"); return; }
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
+        LinearLayout box = formBox();
         Spinner kindSp = spinner(Arrays.asList("支出", "收入"), 0);
         Spinner accSp = spinner(names(accs), 0);
         EditText amt = input("金额（元）", "", true);
         EditText cat = input("分类（如 餐饮/交通）", "", false);
         EditText note = input("备注", "", false);
-        box.addView(tv("类型", 13, MUTED, false)); box.addView(kindSp);
-        box.addView(tv("账号（余额扣减 / 信用加欠款）", 13, MUTED, false)); box.addView(accSp);
+        box.addView(fieldLabel("类型")); box.addView(kindSp);
+        box.addView(fieldLabel("账号（余额扣减 / 信用加欠款）")); box.addView(accSp);
         box.addView(amt); box.addView(cat); box.addView(note);
-        new AlertDialog.Builder(this).setTitle("记一笔").setView(box)
+        styleDialog(new AlertDialog.Builder(this).setTitle("记一笔").setView(box)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
                 addTx(kindSp.getSelectedItemPosition() == 0 ? "expense" : "income",
                     accs.get(accSp.getSelectedItemPosition()).optLong("id"), null, phoneId,
                     cents, cat.getText().toString(), note.getText().toString());
-            }).setNegativeButton("取消", null).show();
+            }).setNegativeButton("取消", null).create());
     }
     void dialogRepay() {
         List<JSONObject> from = activeAccounts("balance");
         List<JSONObject> to = activeAccounts("credit");
         if (from.isEmpty() || to.isEmpty()) { toast("需要余额账号和信用账号各至少一个"); return; }
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
+        LinearLayout box = formBox();
         Spinner fromSp = spinner(names(from), 0);
         Spinner toSp = spinner(names(to), 0);
         EditText amt = input("还款金额（元）", "", true);
-        box.addView(tv("从余额账号", 13, MUTED, false)); box.addView(fromSp);
-        box.addView(tv("还到信用账号", 13, MUTED, false)); box.addView(toSp);
+        box.addView(fieldLabel("从余额账号")); box.addView(fromSp);
+        box.addView(fieldLabel("还到信用账号")); box.addView(toSp);
         box.addView(amt);
-        new AlertDialog.Builder(this).setTitle("还款").setView(box)
+        styleDialog(new AlertDialog.Builder(this).setTitle("还款").setView(box)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
                 addTx("repayment", from.get(fromSp.getSelectedItemPosition()).optLong("id"),
                     to.get(toSp.getSelectedItemPosition()).optLong("id"), null, cents, "", "");
-            }).setNegativeButton("取消", null).show();
+            }).setNegativeButton("取消", null).create());
     }
     void dialogAccount(JSONObject existing) {
         boolean isNew = existing == null;
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
+        LinearLayout box = formBox();
         EditText name = input("账号名（如 花呗大号）", isNew ? "" : existing.optString("name"), false);
         Spinner kindSp = spinner(Arrays.asList("余额账号", "信用账号"),
             !isNew && "credit".equals(existing.optString("kind")) ? 1 : 0);
@@ -731,7 +1098,7 @@ public class MainActivity extends Activity {
                 catch (Exception e) {}
             });
         }
-        b.show();
+        styleDialog(b.create());
     }
     Object parseDay(String s) {
         try {
@@ -741,9 +1108,7 @@ public class MainActivity extends Activity {
     }
     void dialogPhone(JSONObject existing) {
         boolean isNew = existing == null;
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
+        LinearLayout box = formBox();
         EditText number = input("手机号", isNew ? "" : existing.optString("number"), false);
         EditText label = input("备注名（如 我的/妈）", isNew ? "" : existing.optString("label"), false);
         EditText carrier = input("运营商（移动/联通/电信）", isNew ? "" : existing.optString("carrier"), false);
@@ -778,34 +1143,32 @@ public class MainActivity extends Activity {
                 if (phones().optJSONObject(i) == existing) { phones().remove(i); break; }
             save(); render();
         });
-        b.show();
+        styleDialog(b.create());
     }
     void dialogTopup(JSONObject p) {
         List<JSONObject> accs = activeAccounts(null);
         if (accs.isEmpty()) { toast("先添加账号"); return; }
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), 0);
+        LinearLayout box = formBox();
         Spinner accSp = spinner(names(accs), 0);
         EditText amt = input("充值金额（元）", "", true);
-        box.addView(tv("付款账号", 13, MUTED, false)); box.addView(accSp); box.addView(amt);
-        new AlertDialog.Builder(this).setTitle("充话费 " + phoneLabel(p.optLong("id"))).setView(box)
+        box.addView(fieldLabel("付款账号")); box.addView(accSp); box.addView(amt);
+        styleDialog(new AlertDialog.Builder(this).setTitle("充话费 " + phoneLabel(p.optLong("id"))).setView(box)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
                 addTx("expense", accs.get(accSp.getSelectedItemPosition()).optLong("id"),
                     null, p.optLong("id"), cents, "话费充值", "");
-            }).setNegativeButton("取消", null).show();
+            }).setNegativeButton("取消", null).create());
     }
     void dialogDeduct(JSONObject p) {
         EditText amt = input("本月实际扣费（元）",
             String.format(Locale.US, "%.2f", p.optLong("monthly_fee_cents") / 100.0), true);
-        new AlertDialog.Builder(this).setTitle("记话费扣费 " + phoneLabel(p.optLong("id")))
+        styleDialog(new AlertDialog.Builder(this).setTitle("记话费扣费 " + phoneLabel(p.optLong("id")))
             .setView(amt)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
                 addTx("phone_deduction", 0, null, p.optLong("id"), cents, "话费月租", "");
-            }).setNegativeButton("取消", null).show();
+            }).setNegativeButton("取消", null).create());
     }
 }
