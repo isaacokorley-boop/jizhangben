@@ -34,6 +34,10 @@ public class MainActivity extends Activity {
     LinearLayout root, content, navBar;
     TextView fab;
     String tab = "home";
+    FrameLayout frame; LinearLayout undoBar; TextView undoText;
+    android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    String txQuery = "", txKindFilter = "all";
+    boolean txAllMonths = true; int txMonthOffset = 0;
     File storeFile;
     static final int REQ_EXPORT_JSON = 1, REQ_EXPORT_CSV = 2, REQ_IMPORT = 3;
 
@@ -66,7 +70,7 @@ public class MainActivity extends Activity {
         top.addView(badge);
         root.addView(top);
         // 内容 + 悬浮记账按钮
-        FrameLayout frame = new FrameLayout(this);
+        frame = new FrameLayout(this);
         ScrollView sv = new ScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
         content = new LinearLayout(this);
@@ -83,6 +87,18 @@ public class MainActivity extends Activity {
         flp.gravity = Gravity.BOTTOM | Gravity.END;
         flp.setMargins(0, 0, dp(18), dp(18));
         frame.addView(fab, flp);
+        undoBar = new LinearLayout(this);
+        undoBar.setGravity(Gravity.CENTER_VERTICAL);
+        undoBar.setBackground(round(0xFF22303F, 14, 0));
+        undoBar.setPadding(dp(16), dp(6), dp(8), dp(6));
+        undoBar.setElevation(dp(8));
+        undoBar.setVisibility(View.GONE);
+        undoText = tv("", 14, Color.WHITE, false);
+        undoBar.addView(undoText, new LinearLayout.LayoutParams(0, -2, 1));
+        FrameLayout.LayoutParams ulp = new FrameLayout.LayoutParams(-1, -2);
+        ulp.gravity = Gravity.BOTTOM;
+        ulp.setMargins(dp(16), 0, dp(16), dp(16));
+        frame.addView(undoBar, ulp);
         root.addView(frame, new LinearLayout.LayoutParams(-1, 0, 1));
         // 底栏导航
         navBar = new LinearLayout(this);
@@ -260,8 +276,23 @@ public class MainActivity extends Activity {
         return String.format(Locale.CHINA, "¥%,.2f", cents / 100.0);
     }
     long parseCents(String s) {
-        try { return Math.round(Double.parseDouble(s.trim()) * 100); }
+        String v = s == null ? "" : s.trim().replace(",", "").replace("¥", "");
+        if (!v.matches("-?\\d+(\\.\\d{1,2})?")) return Long.MIN_VALUE;
+        try { return Math.round(Double.parseDouble(v) * 100); }
         catch (Exception e) { return Long.MIN_VALUE; }
+    }
+    void showUndo(String msg, Runnable undo) {
+        undoText.setText(msg);
+        while (undoBar.getChildCount() > 1) undoBar.removeViewAt(1);
+        Button b = new Button(this);
+        b.setText("撤销"); b.setTextSize(14); b.setAllCaps(false);
+        b.setTextColor(0xFF8FC3F0); b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackgroundColor(Color.TRANSPARENT);
+        b.setOnClickListener(v -> { undoBar.setVisibility(View.GONE); undo.run(); });
+        undoBar.addView(b);
+        undoBar.setVisibility(View.VISIBLE);
+        handler.removeCallbacksAndMessages(null);
+        handler.postDelayed(() -> undoBar.setVisibility(View.GONE), 7000);
     }
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
@@ -314,7 +345,7 @@ public class MainActivity extends Activity {
     }
     String phoneLabel(long id) {
         JSONObject p = findById(phones(), id);
-        if (p == null) return "";
+        if (p == null) return "已删号码";
         String l = p.optString("label");
         return (l.isEmpty() ? "" : l + " ") + p.optString("number");
     }
@@ -449,6 +480,24 @@ public class MainActivity extends Activity {
         }
         return new long[]{exp, inc};
     }
+    int daysUntil(int dayOfMonth) {
+        Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+        Calendar c = (Calendar) now.clone();
+        c.set(Calendar.DAY_OF_MONTH, Math.min(dayOfMonth, c.getActualMaximum(Calendar.DAY_OF_MONTH)));
+        long diff = (startOfDay(c) - startOfDay(now)) / 86400000L;
+        if (diff < 0) {
+            c.add(Calendar.MONTH, 1);
+            c.set(Calendar.DAY_OF_MONTH, Math.min(dayOfMonth, c.getActualMaximum(Calendar.DAY_OF_MONTH)));
+            diff = (startOfDay(c) - startOfDay(now)) / 86400000L;
+        }
+        return (int) diff;
+    }
+    long startOfDay(Calendar c) {
+        Calendar x = (Calendar) c.clone();
+        x.set(Calendar.HOUR_OF_DAY, 0); x.set(Calendar.MINUTE, 0);
+        x.set(Calendar.SECOND, 0); x.set(Calendar.MILLISECOND, 0);
+        return x.getTimeInMillis();
+    }
     void renderHome() {
         // 主卡：渐变蓝 + 净资产大字
         LinearLayout hero = new LinearLayout(this);
@@ -507,6 +556,35 @@ public class MainActivity extends Activity {
         olp.bottomMargin = dp(14);
         ops.setLayoutParams(olp);
         content.addView(ops);
+        // 到期提醒：还款日临近 / 话费扣费临近且不够扣
+        List<String> warns = new ArrayList<>();
+        for (int i = 0; i < accounts().length(); i++) {
+            JSONObject a = accounts().optJSONObject(i);
+            if (a.optBoolean("archived") || !"credit".equals(a.optString("kind"))
+                    || a.optLong("owed_cents") <= 0 || a.isNull("repayment_day")) continue;
+            int d = daysUntil(a.optInt("repayment_day"));
+            if (d <= 7) warns.add((d == 0 ? "今天" : d + " 天后") + "是「" + a.optString("name")
+                + "」还款日，已欠 " + yuan(a.optLong("owed_cents")));
+        }
+        for (int i = 0; i < phones().length(); i++) {
+            JSONObject ph = phones().optJSONObject(i);
+            if (ph.isNull("billing_day") || ph.optLong("monthly_fee_cents") <= 0) continue;
+            int d = daysUntil(ph.optInt("billing_day"));
+            if (d <= 3 && ph.optLong("balance_cents") < ph.optLong("monthly_fee_cents"))
+                warns.add(phoneLabel(ph.optLong("id")) + " " + (d == 0 ? "今天" : d + " 天后")
+                    + "扣月租 " + yuan(ph.optLong("monthly_fee_cents")) + "，话费余额不够");
+        }
+        if (!warns.isEmpty()) {
+            LinearLayout wc = card();
+            wc.setBackground(round(0xFFFDF3E7, 18, 0xFFF0D9B5));
+            wc.addView(tv("⚠ 提醒", 15, 0xFF9A5B12, true));
+            for (String w : warns) {
+                TextView wt = tv(w, 13, 0xFF7A4A10, false);
+                wt.setPadding(0, dp(6), 0, 0);
+                wc.addView(wt);
+            }
+            content.addView(wc);
+        }
         // 账号
         LinearLayout ac = card();
         ac.addView(sectionTitle("账号"));
@@ -515,7 +593,9 @@ public class MainActivity extends Activity {
             JSONObject a = accounts().optJSONObject(i);
             if (a.optBoolean("archived")) continue;
             if (anyAcc) ac.addView(divider());
-            ac.addView(accountRow(a));
+            View arow = accountRow(a);
+            arow.setOnClickListener(v -> dialogAccount(a));
+            ac.addView(arow);
             anyAcc = true;
         }
         if (!anyAcc) ac.addView(emptyState("▦", "还没有账号\n去「账号」页一键添加常用账号"));
@@ -599,6 +679,30 @@ public class MainActivity extends Activity {
     }
 
     // ---------- 账目 ----------
+    boolean txMatches(JSONObject t) {
+        String kind = t.optString("kind");
+        if (!"all".equals(txKindFilter)) {
+            if ("phone".equals(txKindFilter)) {
+                if (!"phone_deduction".equals(kind) && t.isNull("phone_id")) return false;
+            } else if (!txKindFilter.equals(kind)) return false;
+        }
+        if (!txAllMonths) {
+            Calendar target = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+            target.add(Calendar.MONTH, txMonthOffset);
+            Calendar tc = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+            tc.setTimeInMillis(parseIso(t.optString("occurred_at")));
+            if (tc.get(Calendar.YEAR) != target.get(Calendar.YEAR)
+                    || tc.get(Calendar.MONTH) != target.get(Calendar.MONTH)) return false;
+        }
+        if (!txQuery.trim().isEmpty()) {
+            String hay = (t.optString("category") + " " + t.optString("note") + " "
+                + accountName(t.optLong("account_id")) + " "
+                + (t.isNull("to_account_id") ? "" : accountName(t.optLong("to_account_id"))) + " "
+                + (t.isNull("phone_id") ? "" : phoneLabel(t.optLong("phone_id")))).toLowerCase();
+            if (!hay.contains(txQuery.trim().toLowerCase())) return false;
+        }
+        return true;
+    }
     void renderTx() {
         LinearLayout ops = new LinearLayout(this);
         Button b1 = smallBtn("＋ 记一笔", true, v -> dialogTx(null));
@@ -608,15 +712,124 @@ public class MainActivity extends Activity {
         b2.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
         ops.addView(b1); ops.addView(b2);
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-1, -2);
-        olp.bottomMargin = dp(14);
+        olp.bottomMargin = dp(12);
         ops.setLayoutParams(olp);
         content.addView(ops);
+        // 搜索 + 类型筛选 + 月份
+        LinearLayout fc = card();
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        EditText q = input("搜分类/备注/账号", txQuery, false);
+        ((LinearLayout.LayoutParams) q.getLayoutParams()).width = 0;
+        ((LinearLayout.LayoutParams) q.getLayoutParams()).weight = 1;
+        ((LinearLayout.LayoutParams) q.getLayoutParams()).topMargin = 0;
+        ((LinearLayout.LayoutParams) q.getLayoutParams()).bottomMargin = 0;
+        searchRow.addView(q);
+        Button sb = smallBtn("搜索", true, v -> { txQuery = q.getText().toString(); render(); });
+        sb.setLayoutParams(new LinearLayout.LayoutParams(dp(76), dp(44)));
+        ((LinearLayout.LayoutParams) sb.getLayoutParams()).leftMargin = dp(8);
+        searchRow.addView(sb);
+        if (!txQuery.isEmpty()) {
+            Button cb = smallBtn("清除", false, v -> { txQuery = ""; render(); });
+            cb.setLayoutParams(new LinearLayout.LayoutParams(dp(64), dp(44)));
+            ((LinearLayout.LayoutParams) cb.getLayoutParams()).leftMargin = dp(8);
+            searchRow.addView(cb);
+        }
+        fc.addView(searchRow);
+        String[][] kinds = {{"all","全部"},{"expense","支出"},{"income","收入"},
+            {"repayment","还款"},{"phone","话费"}};
+        LinearLayout chipRow = new LinearLayout(this);
+        LinearLayout.LayoutParams crlp = new LinearLayout.LayoutParams(-1, -2);
+        crlp.topMargin = dp(10);
+        chipRow.setLayoutParams(crlp);
+        for (String[] k : kinds) {
+            boolean sel = k[0].equals(txKindFilter);
+            TextView ch = chip(k[1], sel ? PRIMARY : CHIP, sel ? Color.WHITE : PRIMARY);
+            ch.setPadding(dp(14), dp(7), dp(14), dp(7));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = dp(8);
+            ch.setLayoutParams(lp);
+            ch.setOnClickListener(v -> { txKindFilter = k[0]; render(); });
+            chipRow.addView(ch);
+        }
+        fc.addView(chipRow);
+        LinearLayout monthRow = new LinearLayout(this);
+        monthRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mrlp = new LinearLayout.LayoutParams(-1, -2);
+        mrlp.topMargin = dp(12);
+        monthRow.setLayoutParams(mrlp);
+        Calendar mc = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+        mc.add(Calendar.MONTH, txMonthOffset);
+        String mLabel = txAllMonths ? "全部月份"
+            : mc.get(Calendar.YEAR) + "年" + (mc.get(Calendar.MONTH) + 1) + "月";
+        monthRow.addView(tv("‹", 20, PRIMARY, true));
+        TextView ml = tv("　" + mLabel + "　", 14, TEXT, true);
+        monthRow.addView(ml);
+        TextView next = tv("›", 20, txMonthOffset < 0 ? PRIMARY : FAINT, true);
+        monthRow.addView(next);
+        TextView allM = chip(txAllMonths ? "看本月" : "看全部", CHIP, PRIMARY);
+        allM.setPadding(dp(12), dp(6), dp(12), dp(6));
+        LinearLayout.LayoutParams amlp = new LinearLayout.LayoutParams(-2, -2);
+        amlp.leftMargin = dp(12);
+        allM.setLayoutParams(amlp);
+        monthRow.addView(allM);
+        monthRow.getChildAt(0).setOnClickListener(v -> {
+            txAllMonths = false; txMonthOffset--; render(); });
+        next.setOnClickListener(v -> {
+            if (txMonthOffset < 0) { txAllMonths = false; txMonthOffset++; render(); } });
+        allM.setOnClickListener(v -> {
+            txAllMonths = !txAllMonths; if (!txAllMonths) txMonthOffset = 0; render(); });
+        fc.addView(monthRow);
+        content.addView(fc);
+        // 筛选汇总 + 分类统计
+        long fExp = 0, fInc = 0; int fCount = 0;
+        Map<String, Long> byCat = new HashMap<>();
+        for (int i = 0; i < txs().length(); i++) {
+            JSONObject t = txs().optJSONObject(i);
+            if (!txMatches(t)) continue;
+            fCount++;
+            if ("expense".equals(t.optString("kind"))) {
+                fExp += t.optLong("amount_cents");
+                String cat = t.optString("category").isEmpty() ? "未分类" : t.optString("category");
+                byCat.put(cat, byCat.getOrDefault(cat, 0L) + t.optLong("amount_cents"));
+            }
+            if ("income".equals(t.optString("kind"))) fInc += t.optLong("amount_cents");
+        }
+        LinearLayout sc = card();
+        sc.addView(tv("共 " + fCount + " 笔　支出 " + yuan(fExp) + "　收入 " + yuan(fInc),
+            14, TEXT, true));
+        if (!byCat.isEmpty()) {
+            List<Map.Entry<String, Long>> cats = new ArrayList<>(byCat.entrySet());
+            cats.sort((x, y) -> Long.compare(y.getValue(), x.getValue()));
+            TextView ct = tv("支出分类", 12, MUTED, true);
+            ct.setPadding(0, dp(12), 0, dp(2));
+            sc.addView(ct);
+            for (int i = 0; i < Math.min(5, cats.size()); i++) {
+                LinearLayout r = new LinearLayout(this);
+                r.setGravity(Gravity.CENTER_VERTICAL);
+                r.setPadding(0, dp(4), 0, dp(4));
+                r.addView(tv(cats.get(i).getKey(), 13, TEXT, false),
+                    new LinearLayout.LayoutParams(dp(84), -2));
+                View bar = progress(cats.get(i).getValue(), fExp);
+                ((LinearLayout.LayoutParams) bar.getLayoutParams()).width = 0;
+                ((LinearLayout.LayoutParams) bar.getLayoutParams()).weight = 1;
+                ((LinearLayout.LayoutParams) bar.getLayoutParams()).topMargin = 0;
+                r.addView(bar);
+                TextView av = tv("　" + yuan(cats.get(i).getValue()), 13, GREEN, true);
+                r.addView(av);
+                sc.addView(r);
+            }
+        }
+        content.addView(sc);
         LinearLayout c = card();
-        c.addView(sectionTitle("全部账目"));
-        c.addView(tv("点一条可删除并撤销对余额/欠款/话费的影响", 12, FAINT, false));
-        if (txs().length() == 0) c.addView(emptyState("☰", "还没有账目\n点右下角 ＋ 记第一笔"));
+        c.addView(sectionTitle("账目"));
+        c.addView(tv("点一条可编辑或删除，改动自动校正余额/欠款/话费", 12, FAINT, false));
+        if (fCount == 0) c.addView(emptyState("☰", txs().length() == 0
+            ? "还没有账目\n点右下角 ＋ 记第一笔" : "没有符合筛选的账目"));
+        boolean first = true;
         for (int i = txs().length() - 1; i >= 0; i--) {
             JSONObject t = txs().optJSONObject(i);
+            if (!txMatches(t)) continue;
             String kind = t.optString("kind");
             String label, amt, glyph; int color, glyphBg;
             switch (kind) {
@@ -642,7 +855,8 @@ public class MainActivity extends Activity {
             String sub = t.optString("occurred_at_beijing");
             if (!t.optString("category").isEmpty()) sub += "　" + t.optString("category");
             if (!t.optString("note").isEmpty()) sub += "　" + t.optString("note");
-            if (i < txs().length() - 1) c.addView(divider());
+            if (!first) c.addView(divider());
+            first = false;
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, dp(8), 0, dp(8));
@@ -663,13 +877,8 @@ public class MainActivity extends Activity {
             mid.addView(st);
             row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
             row.addView(tv(amt, 16, color, true));
-            final int idx = i;
-            row.setOnClickListener(v -> styleDialog(new AlertDialog.Builder(this)
-                .setTitle("删除这笔账？").setMessage("余额/欠款/话费影响会撤销")
-                .setPositiveButton("删除", (d, w) -> {
-                    try { applyTx(txs().optJSONObject(idx), -1); txs().remove(idx); save(); render(); }
-                    catch (Exception e) { toast("删除失败"); }
-                }).setNegativeButton("取消", null).create()));
+            row.addView(tv(" ›", 16, FAINT, false));
+            row.setOnClickListener(v -> dialogTxEdit(t));
             c.addView(row);
         }
         content.addView(c);
@@ -681,7 +890,7 @@ public class MainActivity extends Activity {
         content.addView(ghostBtn("＋ 添加账号", v -> dialogAccount(null)));
         LinearLayout c = card();
         c.addView(sectionTitle("我的账号"));
-        c.addView(tv("点一个账号可修改金额/额度、归档", 12, FAINT, false));
+        c.addView(tv("点一个账号可编辑全部信息、归档或删除", 12, FAINT, false));
         if (accounts().length() == 0)
             c.addView(emptyState("▦", "还没有账号\n一键补齐微信/支付宝/储蓄卡/花呗/白条/信用卡"));
         for (int i = 0; i < accounts().length(); i++) {
@@ -809,7 +1018,7 @@ public class MainActivity extends Activity {
             row.setLayoutParams(rlp);
             row.addView(smallBtn("充值", true, v -> dialogTopup(p)));
             row.addView(smallBtn("记本月扣费", false, v -> dialogDeduct(p)));
-            Button b3 = smallBtn("修改", false, v -> dialogPhone(p));
+            Button b3 = smallBtn("编辑/删除", false, v -> dialogPhone(p));
             ((LinearLayout.LayoutParams) b3.getLayoutParams()).rightMargin = 0;
             row.addView(b3);
             c.addView(row);
@@ -826,6 +1035,15 @@ public class MainActivity extends Activity {
             13, MUTED, false);
         desc.setLineSpacing(dp(4), 1f);
         c.addView(desc);
+        long lastExp = getSharedPreferences("meta", MODE_PRIVATE).getLong("last_export", 0);
+        String expMsg = lastExp == 0
+            ? (txs().length() > 0 ? "⚠ 还从没导出过备份，建议现在导出一份存好" : "还没有导出过备份")
+            : "上次导出：" + dateText(lastExp)
+                + (System.currentTimeMillis() - lastExp > 30L * 86400000
+                    ? "（超过 30 天，建议重新导出）" : "");
+        TextView expTv = tv(expMsg, 12, lastExp == 0 && txs().length() > 0 ? RED : MUTED, false);
+        expTv.setPadding(0, dp(10), 0, 0);
+        c.addView(expTv);
         LinearLayout stats = new LinearLayout(this);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
         slp.topMargin = dp(14);
@@ -930,6 +1148,9 @@ public class MainActivity extends Activity {
                 try (OutputStream o = getContentResolver().openOutputStream(uri)) {
                     o.write(text.getBytes(StandardCharsets.UTF_8));
                 }
+                if (req == REQ_EXPORT_JSON)
+                    getSharedPreferences("meta", MODE_PRIVATE).edit()
+                        .putLong("last_export", System.currentTimeMillis()).apply();
                 toast("导出成功");
             } else if (req == REQ_IMPORT) {
                 String text = new String(readAll(getContentResolver().openInputStream(uri)),
@@ -956,6 +1177,201 @@ public class MainActivity extends Activity {
                     }).setNegativeButton("取消", null).create());
             }
         } catch (Exception e) { toast("操作失败：" + e.getMessage()); }
+    }
+
+    // ---------- 编辑/删除 ----------
+    void insertAt(JSONArray a, int idx, JSONObject o) {
+        List<JSONObject> items = new ArrayList<>();
+        for (int i = 0; i < a.length(); i++) items.add(a.optJSONObject(i));
+        items.add(Math.max(0, Math.min(idx, items.size())), o);
+        while (a.length() > 0) a.remove(0);
+        for (JSONObject it : items) a.put(it);
+    }
+    int indexOf(JSONArray a, JSONObject o) {
+        for (int i = 0; i < a.length(); i++) if (a.optJSONObject(i) == o) return i;
+        return -1;
+    }
+    void confirmDeleteAccount(JSONObject a, AlertDialog parent) {
+        int related = 0;
+        for (int i = 0; i < txs().length(); i++) {
+            JSONObject t = txs().optJSONObject(i);
+            if (t.optLong("account_id") == a.optLong("id")
+                    || (!t.isNull("to_account_id") && t.optLong("to_account_id") == a.optLong("id")))
+                related++;
+        }
+        String msg = "删除后该账号的余额/欠款不再计入总资产。"
+            + (related > 0 ? "\n关联的 " + related + " 笔账目会保留，账号显示为「已删账号」，之后删那些账目也不会再影响其他账号。"
+                           : "\n没有关联账目。")
+            + "\n只想暂时隐藏可以选「归档」。";
+        styleDialog(new AlertDialog.Builder(this).setTitle("删除账号「" + a.optString("name") + "」？")
+            .setMessage(msg)
+            .setPositiveButton("删除", (d, w) -> {
+                int idx = indexOf(accounts(), a);
+                if (idx >= 0) accounts().remove(idx);
+                if (parent != null) parent.dismiss();
+                save(); render();
+                showUndo("已删除账号「" + a.optString("name") + "」", () -> {
+                    insertAt(accounts(), idx, a);
+                    save(); render();
+                });
+            }).setNegativeButton("取消", null).create());
+    }
+    void confirmDeletePhone(JSONObject p, AlertDialog parent) {
+        int related = 0;
+        for (int i = 0; i < txs().length(); i++) {
+            JSONObject t = txs().optJSONObject(i);
+            if (!t.isNull("phone_id") && t.optLong("phone_id") == p.optLong("id")) related++;
+        }
+        styleDialog(new AlertDialog.Builder(this)
+            .setTitle("删除手机号 " + phoneLabel(p.optLong("id")) + "？")
+            .setMessage(related > 0
+                ? "关联的 " + related + " 条充值/扣费记录会保留，显示为「已删号码」。"
+                : "没有关联的充值/扣费记录。")
+            .setPositiveButton("删除", (d, w) -> {
+                int idx = indexOf(phones(), p);
+                if (idx >= 0) phones().remove(idx);
+                if (parent != null) parent.dismiss();
+                save(); render();
+                showUndo("已删除手机号", () -> {
+                    insertAt(phones(), idx, p);
+                    save(); render();
+                });
+            }).setNegativeButton("取消", null).create());
+    }
+    List<JSONObject> allAccounts(String kindFilter) {
+        List<JSONObject> r = new ArrayList<>();
+        for (int i = 0; i < accounts().length(); i++) {
+            JSONObject a = accounts().optJSONObject(i);
+            if (kindFilter != null && !kindFilter.equals(a.optString("kind"))) continue;
+            r.add(a);
+        }
+        return r;
+    }
+    List<String> namesWithArchived(List<JSONObject> list) {
+        List<String> r = new ArrayList<>();
+        for (JSONObject a : list)
+            r.add(a.optString("name") + (a.optBoolean("archived") ? "（已归档）" : ""));
+        return r;
+    }
+    int selIndex(List<JSONObject> list, long id) {
+        for (int i = 0; i < list.size(); i++) if (list.get(i).optLong("id") == id) return i;
+        return 0;
+    }
+    String dateText(long ms) {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
+        f.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
+        return f.format(new Date(ms));
+    }
+    long parseDateText(String s) {
+        try {
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA);
+            f.setLenient(false);
+            f.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
+            return f.parse(s.trim()).getTime();
+        } catch (Exception e) { return -1; }
+    }
+    void dialogTxEdit(JSONObject t) {
+        String kind = t.optString("kind");
+        boolean isTopup = "expense".equals(kind) && !t.isNull("phone_id");
+        LinearLayout box = formBox();
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        Spinner kindSp = null, accSp = null, toSp = null, phoneSp = null;
+        List<JSONObject> accs = allAccounts(null);
+        List<JSONObject> fromAccs = allAccounts("balance");
+        List<JSONObject> toAccs = allAccounts("credit");
+        List<JSONObject> phs = new ArrayList<>();
+        for (int i = 0; i < phones().length(); i++) phs.add(phones().optJSONObject(i));
+        List<String> phNames = new ArrayList<>();
+        for (JSONObject p : phs) phNames.add(phoneLabel(p.optLong("id")));
+        String title;
+        if ("repayment".equals(kind)) {
+            title = "编辑还款";
+            accSp = spinner(namesWithArchived(fromAccs), selIndex(fromAccs, t.optLong("account_id")));
+            toSp = spinner(namesWithArchived(toAccs),
+                selIndex(toAccs, t.isNull("to_account_id") ? -1 : t.optLong("to_account_id")));
+            box.addView(fieldLabel("从余额账号")); box.addView(accSp);
+            box.addView(fieldLabel("还到信用账号")); box.addView(toSp);
+        } else if ("phone_deduction".equals(kind)) {
+            title = "编辑话费扣费";
+            phoneSp = spinner(phNames, selIndex(phs, t.optLong("phone_id")));
+            box.addView(fieldLabel("手机号")); box.addView(phoneSp);
+        } else if (isTopup) {
+            title = "编辑充话费";
+            accSp = spinner(namesWithArchived(accs), selIndex(accs, t.optLong("account_id")));
+            phoneSp = spinner(phNames, selIndex(phs, t.optLong("phone_id")));
+            box.addView(fieldLabel("付款账号")); box.addView(accSp);
+            box.addView(fieldLabel("充到手机号")); box.addView(phoneSp);
+        } else {
+            title = "编辑账目";
+            kindSp = spinner(Arrays.asList("支出", "收入"), "income".equals(kind) ? 1 : 0);
+            accSp = spinner(namesWithArchived(accs), selIndex(accs, t.optLong("account_id")));
+            box.addView(fieldLabel("类型")); box.addView(kindSp);
+            box.addView(fieldLabel("账号")); box.addView(accSp);
+        }
+        EditText amt = input("金额（元）",
+            String.format(Locale.US, "%.2f", t.optLong("amount_cents") / 100.0), true);
+        EditText cat = input("分类", t.optString("category"), false);
+        EditText note = input("备注", t.optString("note"), false);
+        EditText date = input("日期 yyyy-MM-dd HH:mm",
+            dateText(parseIso(t.optString("occurred_at"))), false);
+        box.addView(fieldLabel("金额（元）")); box.addView(amt);
+        box.addView(fieldLabel("分类")); box.addView(cat);
+        box.addView(fieldLabel("备注")); box.addView(note);
+        box.addView(fieldLabel("日期（北京时间）")); box.addView(date);
+        final Spinner fKind = kindSp, fAcc = accSp, fTo = toSp, fPhone = phoneSp;
+        AlertDialog[] holder = new AlertDialog[1];
+        Button del = ghostBtn("删除这笔账", v -> styleDialog(new AlertDialog.Builder(this)
+            .setTitle("删除这笔账？").setMessage("余额/欠款/话费影响会撤销，删除后可撤销恢复")
+            .setPositiveButton("删除", (d, w) -> {
+                try {
+                    int idx = indexOf(txs(), t);
+                    applyTx(t, -1);
+                    if (idx >= 0) txs().remove(idx);
+                    if (holder[0] != null) holder[0].dismiss();
+                    save(); render();
+                    showUndo("已删除一笔账", () -> {
+                        insertAt(txs(), idx, t);
+                        try { applyTx(t, 1); } catch (Exception e) {}
+                        save(); render();
+                    });
+                } catch (Exception e) { toast("删除失败"); }
+            }).setNegativeButton("取消", null).create()));
+        del.setTextColor(RED);
+        box.addView(del);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle(title).setView(sv)
+            .setPositiveButton("保存", (d, w) -> {
+                long cents = parseCents(amt.getText().toString());
+                if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对，未保存"); return; }
+                long ms = parseDateText(date.getText().toString());
+                if (ms < 0) { toast("日期格式不对，未保存"); return; }
+                try {
+                    applyTx(t, -1); // 先撤销旧影响
+                    if (fKind != null) t.put("kind",
+                        fKind.getSelectedItemPosition() == 0 ? "expense" : "income");
+                    if ("repayment".equals(kind)) {
+                        t.put("account_id", fromAccs.get(fAcc.getSelectedItemPosition()).optLong("id"));
+                        t.put("to_account_id", toAccs.get(fTo.getSelectedItemPosition()).optLong("id"));
+                    } else if ("phone_deduction".equals(kind)) {
+                        t.put("phone_id", phs.get(fPhone.getSelectedItemPosition()).optLong("id"));
+                    } else if (isTopup) {
+                        t.put("account_id", accs.get(fAcc.getSelectedItemPosition()).optLong("id"));
+                        t.put("phone_id", phs.get(fPhone.getSelectedItemPosition()).optLong("id"));
+                    } else {
+                        t.put("account_id", accs.get(fAcc.getSelectedItemPosition()).optLong("id"));
+                    }
+                    t.put("amount_cents", cents);
+                    t.put("amount_yuan", cents / 100.0);
+                    t.put("category", cat.getText().toString());
+                    t.put("note", note.getText().toString());
+                    t.put("occurred_at", isoUtc(ms));
+                    t.put("occurred_at_beijing", beijing(ms));
+                    applyTx(t, 1); // 再应用新影响
+                    save(); render(); toast("已保存，余额已校正");
+                } catch (Exception e) { toast("保存失败"); }
+            }).setNegativeButton("取消", null).create();
+        holder[0] = dlg;
+        styleDialog(dlg);
     }
 
     // ---------- 对话框 ----------
@@ -1067,12 +1483,35 @@ public class MainActivity extends Activity {
             isNew || existing.isNull("statement_day") ? "" : "" + existing.optInt("statement_day"), true);
         EditText repay = input("还款日（1-31，可空）",
             isNew || existing.isNull("repayment_day") ? "" : "" + existing.optInt("repayment_day"), true);
-        box.addView(name); box.addView(kindSp); box.addView(subtype);
-        box.addView(amount); box.addView(limit); box.addView(stmt); box.addView(repay);
+        box.addView(fieldLabel("账号名")); box.addView(name);
+        box.addView(fieldLabel("账号类型")); box.addView(kindSp);
+        box.addView(fieldLabel("类型说明")); box.addView(subtype);
+        box.addView(fieldLabel("当前余额 / 已欠（元）")); box.addView(amount);
+        box.addView(fieldLabel("总额度（元，信用账号）")); box.addView(limit);
+        box.addView(fieldLabel("账单日（1-31，可空）")); box.addView(stmt);
+        box.addView(fieldLabel("还款日（1-31，可空）")); box.addView(repay);
+        AlertDialog[] holder = new AlertDialog[1];
+        if (!isNew) {
+            LinearLayout btnRow = new LinearLayout(this);
+            btnRow.addView(smallBtn(existing.optBoolean("archived") ? "恢复账号" : "归档账号",
+                false, v -> {
+                    try { existing.put("archived", !existing.optBoolean("archived"));
+                        save(); render(); if (holder[0] != null) holder[0].dismiss(); }
+                    catch (Exception e) {}
+                }));
+            Button delB = smallBtn("删除账号", false,
+                v -> confirmDeleteAccount(existing, holder[0]));
+            delB.setTextColor(RED);
+            ((LinearLayout.LayoutParams) delB.getLayoutParams()).rightMargin = 0;
+            btnRow.addView(delB);
+            box.addView(btnRow);
+        }
+        ScrollView asv = new ScrollView(this); asv.addView(box);
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-            .setTitle(isNew ? "添加账号" : "修改账号").setView(box)
+            .setTitle(isNew ? "添加账号" : "编辑账号").setView(asv)
             .setPositiveButton("保存", (d, w) -> {
                 try {
+                    if (name.getText().toString().trim().isEmpty()) { toast("账号名不能为空"); return; }
                     String kind = kindSp.getSelectedItemPosition() == 1 ? "credit" : "balance";
                     JSONObject a = isNew ? newAccount(name.getText().toString(), kind,
                         subtype.getText().toString()) : existing;
@@ -1081,24 +1520,22 @@ public class MainActivity extends Activity {
                     a.put("kind_label", "credit".equals(kind) ? "信用账号" : "余额账号");
                     a.put("subtype", subtype.getText().toString());
                     long cents = parseCents(amount.getText().toString());
-                    if (cents == Long.MIN_VALUE) cents = 0;
+                    if (cents == Long.MIN_VALUE) { toast("金额不对，未保存"); return; }
+                    if ("credit".equals(kind) && cents < 0) { toast("已欠不能为负"); return; }
                     if ("credit".equals(kind)) a.put("owed_cents", cents);
                     else a.put("balance_cents", cents);
                     long lim = parseCents(limit.getText().toString());
-                    a.put("credit_limit_cents", lim == Long.MIN_VALUE ? 0 : lim);
+                    if (lim == Long.MIN_VALUE || lim < 0) { toast("额度不对，未保存"); return; }
+                    a.put("credit_limit_cents", lim);
                     a.put("statement_day", parseDay(stmt.getText().toString()));
                     a.put("repayment_day", parseDay(repay.getText().toString()));
                     if (isNew) accounts().put(a);
                     save(); render();
                 } catch (Exception e) { toast("保存失败"); }
             }).setNegativeButton("取消", null);
-        if (!isNew) {
-            b.setNeutralButton(existing.optBoolean("archived") ? "恢复" : "归档", (d, w) -> {
-                try { existing.put("archived", !existing.optBoolean("archived")); save(); render(); }
-                catch (Exception e) {}
-            });
-        }
-        styleDialog(b.create());
+        AlertDialog adlg = b.create();
+        holder[0] = adlg;
+        styleDialog(adlg);
     }
     Object parseDay(String s) {
         try {
@@ -1118,32 +1555,43 @@ public class MainActivity extends Activity {
             : String.format(Locale.US, "%.2f", existing.optLong("monthly_fee_cents") / 100.0), true);
         EditText day = input("每月扣费日（1-31，可空）",
             isNew || existing.isNull("billing_day") ? "" : "" + existing.optInt("billing_day"), true);
-        box.addView(number); box.addView(label); box.addView(carrier);
-        box.addView(bal); box.addView(fee); box.addView(day);
+        box.addView(fieldLabel("手机号")); box.addView(number);
+        box.addView(fieldLabel("备注名")); box.addView(label);
+        box.addView(fieldLabel("运营商")); box.addView(carrier);
+        box.addView(fieldLabel("当前话费余额（元）")); box.addView(bal);
+        box.addView(fieldLabel("自定义月租（元）")); box.addView(fee);
+        box.addView(fieldLabel("每月扣费日（1-31，可空）")); box.addView(day);
+        AlertDialog[] holder = new AlertDialog[1];
+        if (!isNew) {
+            Button delB = ghostBtn("删除这个手机号", v -> confirmDeletePhone(existing, holder[0]));
+            delB.setTextColor(RED);
+            box.addView(delB);
+        }
+        ScrollView psv = new ScrollView(this); psv.addView(box);
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-            .setTitle(isNew ? "添加手机号" : "修改手机号").setView(box)
+            .setTitle(isNew ? "添加手机号" : "编辑手机号").setView(psv)
             .setPositiveButton("保存", (d, w) -> {
                 try {
+                    if (number.getText().toString().trim().isEmpty()) { toast("手机号不能为空"); return; }
                     JSONObject p = isNew ? new JSONObject() : existing;
                     if (isNew) { p.put("id", nextId(phones())); p.put("note", ""); }
                     p.put("number", number.getText().toString());
                     p.put("label", label.getText().toString());
                     p.put("carrier", carrier.getText().toString());
                     long bc = parseCents(bal.getText().toString());
-                    p.put("balance_cents", bc == Long.MIN_VALUE ? 0 : bc);
+                    if (bc == Long.MIN_VALUE) { toast("话费余额不对，未保存"); return; }
+                    p.put("balance_cents", bc);
                     long fc = parseCents(fee.getText().toString());
-                    p.put("monthly_fee_cents", fc == Long.MIN_VALUE ? 0 : fc);
+                    if (fc == Long.MIN_VALUE || fc < 0) { toast("月租不对，未保存"); return; }
+                    p.put("monthly_fee_cents", fc);
                     p.put("billing_day", parseDay(day.getText().toString()));
                     if (isNew) phones().put(p);
                     save(); render();
                 } catch (Exception e) { toast("保存失败"); }
             }).setNegativeButton("取消", null);
-        if (!isNew) b.setNeutralButton("删除号码", (d, w) -> {
-            for (int i = 0; i < phones().length(); i++)
-                if (phones().optJSONObject(i) == existing) { phones().remove(i); break; }
-            save(); render();
-        });
-        styleDialog(b.create());
+        AlertDialog pdlg = b.create();
+        holder[0] = pdlg;
+        styleDialog(pdlg);
     }
     void dialogTopup(JSONObject p) {
         List<JSONObject> accs = activeAccounts(null);
