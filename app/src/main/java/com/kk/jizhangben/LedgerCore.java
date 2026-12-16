@@ -84,6 +84,51 @@ final class LedgerCore {
             c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1);
     }
 
+    /**
+     * 话费预计充值推算：按余额、月租、每月扣费日算余额能撑几次扣费、
+     * 预计哪天扣费时余额不足需充值。返回 {可撑月数, 需充值日期ms(无扣费日为-1), 距需充值天数(无扣费日为-1)}；
+     * 月租<=0 返回 null（无法推算）。扣费日按北京时间、月末钳位（如31号在2月按28/29号）；
+     * 今天正好是扣费日按今天还要扣一次算。余额为负按0次。
+     */
+    static long[] phoneForecast(long balanceCents, long feeCents, int billingDay, long nowMs) {
+        if (feeCents <= 0) return null;
+        long covered = balanceCents <= 0 ? 0 : balanceCents / feeCents;
+        if (billingDay < 1 || billingDay > 31) return new long[]{covered, -1, -1};
+        Calendar now = Calendar.getInstance(BJ);
+        now.setTimeInMillis(nowMs);
+        Calendar c = (Calendar) now.clone();
+        c.set(Calendar.HOUR_OF_DAY, 0); c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0); c.set(Calendar.MILLISECOND, 0);
+        c.set(Calendar.DAY_OF_MONTH,
+            Math.min(billingDay, c.getActualMaximum(Calendar.DAY_OF_MONTH)));
+        if (c.getTimeInMillis() < startOfDayMs(now)) {
+            c.add(Calendar.MONTH, 1);
+            c.set(Calendar.DAY_OF_MONTH,
+                Math.min(billingDay, c.getActualMaximum(Calendar.DAY_OF_MONTH)));
+        }
+        // 前 covered 次扣费够扣，第 covered+1 次（再加 covered 个月）余额不足
+        c.add(Calendar.MONTH, (int) Math.min(covered, 12000));
+        c.set(Calendar.DAY_OF_MONTH,
+            Math.min(billingDay, c.getActualMaximum(Calendar.DAY_OF_MONTH)));
+        long needMs = c.getTimeInMillis();
+        long days = (needMs - startOfDayMs(now)) / 86400000L;
+        return new long[]{covered, needMs, days};
+    }
+    private static long startOfDayMs(Calendar c) {
+        Calendar x = (Calendar) c.clone();
+        x.set(Calendar.HOUR_OF_DAY, 0); x.set(Calendar.MINUTE, 0);
+        x.set(Calendar.SECOND, 0); x.set(Calendar.MILLISECOND, 0);
+        return x.getTimeInMillis();
+    }
+    /** 预计充值日期文案：同年「3月5日」，跨年带年份「2027年1月5日」。 */
+    static String forecastDateText(long needMs, long nowMs) {
+        Calendar n = Calendar.getInstance(BJ); n.setTimeInMillis(nowMs);
+        Calendar c = Calendar.getInstance(BJ); c.setTimeInMillis(needMs);
+        String md = (c.get(Calendar.MONTH) + 1) + "月" + c.get(Calendar.DAY_OF_MONTH) + "日";
+        return c.get(Calendar.YEAR) == n.get(Calendar.YEAR)
+            ? md : c.get(Calendar.YEAR) + "年" + md;
+    }
+
     // ---------- 基础查找（容忍脏数据：非对象元素跳过） ----------
     static JSONObject findById(JSONArray a, long id) {
         if (a == null) return null;

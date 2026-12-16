@@ -866,6 +866,21 @@ public class MainActivity extends Activity {
         }
         return (int) diff;
     }
+    /** 话费预计充值文案；月租未设返回空。warn=不足一个月需醒目提醒。 */
+    String phoneForecastText(JSONObject ph, boolean[] warnOut) {
+        long now = System.currentTimeMillis();
+        int day = ph.isNull("billing_day") ? 0 : ph.optInt("billing_day");
+        long[] f = LedgerCore.phoneForecast(ph.optLong("balance_cents"),
+            ph.optLong("monthly_fee_cents"), day, now);
+        if (f == null) { if (warnOut != null) warnOut[0] = false; return ""; }
+        boolean warn = f[0] == 0 || (f[2] >= 0 && f[2] <= 31);
+        if (warnOut != null) warnOut[0] = warn;
+        if (f[1] < 0) return "余额可撑约 " + f[0] + " 个月（未设扣费日）";
+        String date = LedgerCore.forecastDateText(f[1], now);
+        if (f[0] == 0) return "⚠ 预计 " + date + " 扣费时余额不足，需充值";
+        return "预计 " + date + " 需充值（余额可撑约 " + f[0] + " 个月"
+            + (f[2] <= 31 ? "，还剩 " + f[2] + " 天" : "") + "）";
+    }
     long startOfDay(Calendar c) {
         Calendar x = (Calendar) c.clone();
         x.set(Calendar.HOUR_OF_DAY, 0); x.set(Calendar.MINUTE, 0);
@@ -1009,9 +1024,13 @@ public class MainActivity extends Activity {
                     pl.setSingleLine(true);
                     pl.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     mid.addView(pl);
-                    TextView sub = tv(warn ? "⚠ 不够扣月租"
-                        : "月租 " + yuan(ph.optLong("monthly_fee_cents")),
-                        12, warn ? RED : MUTED, false);
+                    boolean[] fw = new boolean[1];
+                    String fc = phoneForecastText(ph, fw);
+                    TextView sub = tv(fc.isEmpty()
+                        ? "月租 " + yuan(ph.optLong("monthly_fee_cents")) : fc,
+                        12, fw[0] ? RED : MUTED, fw[0]);
+                    sub.setSingleLine(true);
+                    sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     sub.setPadding(0, dp(3), 0, 0);
                     mid.addView(sub);
                     row.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
@@ -2007,9 +2026,11 @@ public class MainActivity extends Activity {
             right.addView(bal);
             head.addView(right);
             c.addView(head);
-            if (warn) {
-                TextView w = tv("⚠ 余额不够扣下月月租，记得充值", 12, RED, true);
-                w.setBackground(round(0xFFFBE9E9, 10, 0));
+            boolean[] fw = new boolean[1];
+            String fc = phoneForecastText(p, fw);
+            if (!fc.isEmpty()) {
+                TextView w = tv(fc, 12, fw[0] ? RED : MUTED, fw[0]);
+                w.setBackground(round(fw[0] ? 0xFFFBE9E9 : BG, 10, 0));
                 w.setPadding(dp(10), dp(7), dp(10), dp(7));
                 LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(-1, -2);
                 wlp.topMargin = dp(12);

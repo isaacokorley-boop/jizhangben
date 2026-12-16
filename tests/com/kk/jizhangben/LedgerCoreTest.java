@@ -269,6 +269,33 @@ public class LedgerCoreTest {
         eqs("备份时间戳", "2026-12-16_1000", LedgerCore.backupStamp(now));
         eq("坏日期返回0", 0, LedgerCore.parseIso("not-a-date"));
 
+        // ===== 话费预计充值推算 =====
+        // 2026-12-16 北京时间10:00 = UTC02:00
+        long t1216 = LedgerCore.parseIso("2026-12-16T02:00:00.000Z");
+        long[] f1 = LedgerCore.phoneForecast(10000, 3000, 5, t1216); // 余额100月租30每月5号
+        eq("话费可撑月数", 3, f1[0]);
+        eqs("话费预计充值日", "2027年4月5日", LedgerCore.forecastDateText(f1[1], t1216));
+        long[] f2 = LedgerCore.phoneForecast(2000, 3000, 20, t1216); // 不够一次
+        eq("话费不够扣月数0", 0, f2[0]);
+        eqs("话费不够扣预计日", "12月20日", LedgerCore.forecastDateText(f2[1], t1216));
+        eq("话费不够扣剩天数", 4, f2[2]);
+        long[] f3 = LedgerCore.phoneForecast(9000, 3000, 16, t1216); // 今天扣费日,正好3次
+        eq("话费正好整月", 3, f3[0]);
+        eqs("话费今天扣费推算", "2027年3月16日", LedgerCore.forecastDateText(f3[1], t1216));
+        long[] f4 = LedgerCore.phoneForecast(6000, 3000, 31,
+            LedgerCore.parseIso("2027-01-15T02:00:00.000Z")); // 31号月末钳位
+        eqs("话费31号钳位2月", "3月31日",
+            LedgerCore.forecastDateText(f4[1], LedgerCore.parseIso("2027-01-15T02:00:00.000Z")));
+        long[] f5 = LedgerCore.phoneForecast(10000, 3000, 0, t1216); // 未设扣费日
+        eq("话费无扣费日月数", 3, f5[0]);
+        eq("话费无扣费日无日期", -1, f5[1]);
+        ok("话费月租0不推算", LedgerCore.phoneForecast(10000, 0, 5, t1216) == null);
+        long[] f6 = LedgerCore.phoneForecast(-500, 3000, 5, t1216); // 负余额
+        eq("话费负余额月数0", 0, f6[0]);
+        eqs("话费负余额预计日", "2027年1月5日", LedgerCore.forecastDateText(f6[1], t1216));
+        long[] f7 = LedgerCore.phoneForecast(2999, 3000, 1, t1216); // 差1分不够
+        eq("话费差1分月数0", 0, f7[0]);
+
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) System.exit(1);
     }
