@@ -68,7 +68,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am != null) am.cancel(backupPending(ctx));
     }
-    /** 导出到「下载/记账本自动备份.json」（安卓10+ 免权限），成功记上次备份时间 */
+    /** 导出到下载目录，文件名带备份时间（如 记账本自动备份_2026-12-16_2300.json），只保留最近10份 */
     static boolean doBackup(Context ctx) {
         if (Build.VERSION.SDK_INT < 29) return false;
         try {
@@ -114,7 +114,9 @@ public class ReminderReceiver extends BroadcastReceiver {
                 "accounts.kind：balance=余额账号；credit=信用账号。",
                 "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费。",
                 "账目照片文件存 App 私有目录、不进 JSON 备份。")));
-            String name = "记账本自动备份.json";
+            SimpleDateFormat stamp = new SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US);
+            stamp.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
+            String name = "记账本自动备份_" + stamp.format(new Date(now)) + ".json";
             ContentResolver cr = ctx.getContentResolver();
             android.net.Uri uri = null;
             try (android.database.Cursor cur = cr.query(
@@ -141,6 +143,7 @@ public class ReminderReceiver extends BroadcastReceiver {
             }
             ctx.getSharedPreferences("meta", Context.MODE_PRIVATE).edit()
                 .putLong("last_auto_backup", now).apply();
+            MainActivity.pruneAutoBackups(cr);
             return true;
         } catch (Exception e) { return false; }
     }

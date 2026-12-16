@@ -158,6 +158,8 @@ public class MainActivity extends Activity {
     boolean lockVisible = false;
     boolean biometricShowing = false;
     boolean pinWidgetInFlight = false; // 一键添加小组件弹窗期间不盖锁屏/不加FLAG_SECURE，免得澎湃把系统弹窗顶掉
+    long pinWidgetRequestedAt = 0; // 请求时刻：系统没弹窗时超时清标记，免得按钮被永久吞掉没反应
+    boolean pinWidgetPaused = false; // 请求后是否真进过后台（系统弹窗拉起会触发 onPause）
     boolean bioAutoPrompted = false; // 本次锁定只自动弹一次指纹，之后手动点
     android.os.CancellationSignal bioCancel;
     final android.os.Handler lockHandler =
@@ -363,9 +365,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (pinWidgetInFlight) {
+        if (pinWidgetInFlight && pinWidgetPaused) {
             // 添加小组件的系统弹窗刚关（确认或取消）：不走锁屏/周期账单逻辑，避免干扰
-            pinWidgetInFlight = false;
+            pinWidgetInFlight = false; pinWidgetPaused = false;
             if (lockVisible) hideLock();
             return;
         }
@@ -394,7 +396,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         super.onPause();
-        if (pinWidgetInFlight) return; // 系统添加弹窗在前台，别盖锁屏/FLAG_SECURE 顶掉它
+        if (pinWidgetInFlight) { pinWidgetPaused = true; return; } // 系统添加弹窗在前台，别盖锁屏/FLAG_SECURE 顶掉它
         if (!pinSet()) return;
         if (unlocked && !biometricShowing)
             prefs().edit().putLong("bg_at", System.currentTimeMillis()).apply();
@@ -719,12 +721,18 @@ public class MainActivity extends Activity {
     android.content.SharedPreferences prefs() {
         return getSharedPreferences("meta", MODE_PRIVATE);
     }
-    /** 自动备份到下载目录（安卓10+ 免权限；覆盖同一文件） */
+    /** 备份文件名时间戳（北京时间），如 2026-12-16_0939 */
+    static String backupStamp(long ms) {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US);
+        f.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
+        return f.format(new Date(ms));
+    }
+    /** 自动备份到下载目录（安卓10+ 免权限；文件名带备份时间，同分钟覆盖，只保留最近10份） */
     void autoBackupDownloads() {
         if (Build.VERSION.SDK_INT < 29) return;
         new Thread(() -> {
             try {
-                String name = "记账本自动备份.json";
+                String name = "记账本自动备份_" + backupStamp(System.currentTimeMillis()) + ".json";
                 android.content.ContentResolver cr = getContentResolver();
                 Uri uri = null;
                 try (android.database.Cursor cur = cr.query(
@@ -751,9 +759,28 @@ public class MainActivity extends Activity {
                     o.write(exportJson().getBytes(StandardCharsets.UTF_8));
                     prefs().edit().putLong("last_auto_backup",
                         System.currentTimeMillis()).apply();
+                    pruneAutoBackups(cr);
                 }
             } catch (Exception ignored) {}
         }).start();
+    }
+    /** 只保留最近 10 份带时间戳的自动备份，旧的删掉免得下载目录堆满 */
+    static void pruneAutoBackups(android.content.ContentResolver cr) {
+        try (android.database.Cursor cur = cr.query(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                new String[]{android.provider.MediaStore.MediaColumns._ID},
+                android.provider.MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?",
+                new String[]{"记账本自动备份_%.json"},
+                android.provider.MediaStore.MediaColumns.DATE_MODIFIED + " DESC")) {
+            int i = 0;
+            while (cur != null && cur.moveToNext()) {
+                if (++i > 10) {
+                    try { cr.delete(ContentUris.withAppendedId(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        cur.getLong(0)), null, null); } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception ignored) {}
     }
     static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
@@ -1527,7 +1554,7 @@ public class MainActivity extends Activity {
         long lastBk = prefs().getLong("last_auto_backup", 0);
         c.addView(tv("自动备份到下载目录：" + (autoBk
             ? "已开启，每天 " + String.format(Locale.US, "%02d:%02d", bkH, bkM)
-                + " 自动备份到「下载/记账本自动备份.json」，记账时也会顺手更新同一文件"
+                + " 自动备份到下载目录，文件名带备份时间（如 记账本自动备份_2026-12-16_2300.json），只保留最近10份；记账时也会顺手备份"
             : "未开启")
             + (lastBk > 0 ? "\n上次自动备份：" + dateText(lastBk) : "\n还没自动备份过")
             + (Build.VERSION.SDK_INT < 29 ? "（需安卓 10+）" : ""), 13, MUTED, false));
@@ -1561,32 +1588,47 @@ public class MainActivity extends Activity {
         c.addView(tv("桌面小组件：显示净资产/总欠款/本月支出。"
             + "点下面按钮直接添加；列表里找不到时也可用这个。加到桌面后可长按拖到负一屏", 12, FAINT, false));
         c.addView(ghostBtn("一键添加小组件到桌面", v -> {
-            if (pinWidgetInFlight) return;
-            // 等窗口稳定前台再发请求；弹窗期间 onPause 不盖锁屏（见 pinWidgetInFlight），
-            // 否则澎湃OS 上系统添加弹窗一闪而过没法确认。成功不弹 Toast 抢焦点。
+            // 2.4 坏因：系统接受请求却没弹窗时 pinWidgetInFlight 永不清，
+            // 之后每次点击都被静默 return 吞掉，看起来按钮没反应。
+            // 现在：点击必有反馈；超时没弹窗就清标记并提示手动路径，可重试。
+            if (pinWidgetInFlight
+                    && System.currentTimeMillis() - pinWidgetRequestedAt < 4000) {
+                toast("正在添加小组件，请在弹窗里确认；没弹窗的话稍等几秒再点");
+                return;
+            }
+            pinWidgetInFlight = false; pinWidgetPaused = false;
+            toast("正在打开添加小组件弹窗…");
             getWindow().getDecorView().post(() -> {
                 try {
                     android.appwidget.AppWidgetManager mgr =
                         android.appwidget.AppWidgetManager.getInstance(this);
                     ComponentName cn = new ComponentName(this, JizhangWidget.class);
-                    if (!mgr.isRequestPinAppWidgetSupported()) {
+                    if (Build.VERSION.SDK_INT < 26
+                            || !mgr.isRequestPinAppWidgetSupported()) {
                         toast("这台手机不支持一键添加，请长按桌面空白处→小组件→记账本净资产");
                         return;
                     }
-                    Intent cb = new Intent(this, JizhangWidget.class);
-                    cb.setAction(JizhangWidget.ACTION_PINNED);
-                    // 回调必须可变，系统要往里填 EXTRA_APPWIDGET_ID
-                    PendingIntent callback = PendingIntent.getBroadcast(this, 3003, cb,
-                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
-                    pinWidgetInFlight = true;
-                    boolean ok = mgr.requestPinAppWidget(cn, null, callback);
+                    pinWidgetInFlight = true; pinWidgetPaused = false;
+                    pinWidgetRequestedAt = System.currentTimeMillis();
+                    // 不传 callback：澎湃上带可变 callback 时弹窗不出现；
+                    // 添加成功由小组件 onUpdate 刷新，不需要回调。
+                    boolean ok = mgr.requestPinAppWidget(cn, null, null);
                     if (!ok) {
                         pinWidgetInFlight = false;
-                        toast("系统没接受，请长按桌面空白处→小组件里添加");
+                        toast("系统没接受一键添加，请长按桌面空白处→小组件→记账本净资产");
+                        return;
                     }
+                    // 系统说接受了但可能根本没弹窗（澎湃侧载常见）：
+                    // 4 秒内没进后台（弹窗没拉起）就清标记并给手动路径，按钮可再点。
+                    lockHandler.postDelayed(() -> {
+                        if (pinWidgetInFlight && !pinWidgetPaused) {
+                            pinWidgetInFlight = false;
+                            toast("系统没弹出添加窗口，请长按桌面空白处→小组件→记账本净资产");
+                        }
+                    }, 4000);
                 } catch (Exception e) {
                     pinWidgetInFlight = false;
-                    toast("添加失败：" + e.getMessage());
+                    toast("添加失败，请长按桌面空白处→小组件→记账本净资产");
                 }
             });
         }));
@@ -2235,8 +2277,8 @@ public class MainActivity extends Activity {
         }
         c.addView(stats);
         content.addView(c);
-        content.addView(btn("导出 JSON 全量备份", v -> pickCreate("记账本备份.json", "application/json", REQ_EXPORT_JSON)));
-        content.addView(ghostBtn("导出 CSV 账目（Excel 可开）", v -> pickCreate("记账本账目.csv", "text/csv", REQ_EXPORT_CSV)));
+        content.addView(btn("导出 JSON 全量备份", v -> pickCreate("记账本备份_" + backupStamp(System.currentTimeMillis()) + ".json", "application/json", REQ_EXPORT_JSON)));
+        content.addView(ghostBtn("导出 CSV 账目（Excel 可开）", v -> pickCreate("记账本账目_" + backupStamp(System.currentTimeMillis()) + ".csv", "text/csv", REQ_EXPORT_CSV)));
         content.addView(ghostBtn("导入 JSON 备份（覆盖现有数据）", v -> {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.setType("*/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
