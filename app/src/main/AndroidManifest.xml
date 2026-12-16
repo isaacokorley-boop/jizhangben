@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.kk.jizhangben"
-    android:versionCode="13"
-    android:versionName="2.2">
+    android:versionCode="14"
+    android:versionName="2.3">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <!-- 无需联网权限，数据全本地；通知仅用于还款/话费扣费本地提醒 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -31,10 +31,10 @@
         <!-- 标准 AppWidget 声明：不要加 miuiWidget 标识/独立进程，
              澎湃OS 会把带 miuiWidget 的当未审核小米小部件隐藏，桌面/负一屏都找不到 -->
         <receiver android:name=".JizhangWidget" android:exported="true"
+            android:enabled="true"
             android:label="记账本净资产">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.kk.jizhangben.WIDGET_REFRESH" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider"
                 android:resource="@xml/widget_info" />

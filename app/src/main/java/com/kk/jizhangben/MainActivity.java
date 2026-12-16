@@ -1520,9 +1520,23 @@ public class MainActivity extends Activity {
             toast(!autoBk ? "已开启，已备份一份到下载目录" : "已关闭自动备份");
             render();
         }));
-        c.addView(tv("小组件：桌面长按空白处 → 小组件 → 记账本净资产；"
-            + "负一屏：左滑到负一屏 → 右上角＋ → 搜索「安卓小部件」→ 记账本净资产（4×2），"
-            + "也可先加到桌面再拖到负一屏。显示净资产/总欠款/本月支出", 12, FAINT, false));
+        c.addView(tv("桌面小组件：显示净资产/总欠款/本月支出。"
+            + "点下面按钮直接添加；列表里找不到时也可用这个。加到桌面后可长按拖到负一屏", 12, FAINT, false));
+        c.addView(ghostBtn("一键添加小组件到桌面", v -> {
+            try {
+                android.appwidget.AppWidgetManager mgr =
+                    android.appwidget.AppWidgetManager.getInstance(this);
+                ComponentName cn = new ComponentName(this, JizhangWidget.class);
+                if (mgr.isRequestPinAppWidgetSupported()) {
+                    boolean ok = mgr.requestPinAppWidget(cn, null, null);
+                    toast(ok ? "在弹窗里确认添加" : "系统没接受，请长按桌面空白处→小组件里添加");
+                } else {
+                    toast("这台手机不支持一键添加，请长按桌面空白处→小组件→记账本净资产");
+                }
+            } catch (Exception e) {
+                toast("添加失败：" + e.getMessage());
+            }
+        }));
         return c;
     }
 

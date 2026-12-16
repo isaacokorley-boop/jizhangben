@@ -1,17 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 最标准最小集（与能添加的 1.7 一致）：不要加 previewLayout/previewImage/
+     minResize/maxResize 等额外属性，澎湃OS 小部件列表可能因此不收录 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="250dp"
+    android:minWidth="180dp"
     android:minHeight="110dp"
-    android:minResizeWidth="180dp"
-    android:minResizeHeight="90dp"
-    android:maxResizeWidth="420dp"
-    android:maxResizeHeight="250dp"
-    android:targetCellWidth="4"
+    android:targetCellWidth="3"
     android:targetCellHeight="2"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_jizhang"
-    android:previewLayout="@layout/widget_jizhang"
-    android:previewImage="@drawable/widget_preview"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen"
     android:description="@string/widget_desc" />
