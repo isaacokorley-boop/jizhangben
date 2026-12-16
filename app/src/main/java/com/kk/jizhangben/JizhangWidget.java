@@ -14,11 +14,18 @@ import java.util.*;
  *  普通 View 会让桌面加载失败，布局里不要用。 */
 public class JizhangWidget extends AppWidgetProvider {
     static final String ACTION_REFRESH = "com.kk.jizhangben.WIDGET_REFRESH";
+    static final String ACTION_PINNED = "com.kk.jizhangben.WIDGET_PINNED";
 
     @Override public void onReceive(Context ctx, Intent intent) {
         try {
             String act = intent.getAction();
             // 手动刷新 + 小米负一屏/桌面曝光刷新（滑到该页时系统通知刷新）
+            if (ACTION_PINNED.equals(act)) {
+                refreshAll(ctx);
+                android.widget.Toast.makeText(ctx, "小组件已添加到桌面",
+                    android.widget.Toast.LENGTH_SHORT).show();
+                return;
+            }
             if (ACTION_REFRESH.equals(act)
                     || "miui.appwidget.action.APPWIDGET_UPDATE".equals(act)) {
                 refreshAll(ctx); return;

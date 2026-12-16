@@ -144,6 +144,7 @@ public class MainActivity extends Activity {
         setContentView(shell);
         if (!lockedAtStart) render(); // 锁定时不渲染账目，解锁后才 render
         if (prefs().getBoolean("notify_on", false)) ReminderReceiver.schedule(this);
+        if (prefs().getBoolean("auto_backup", false)) ReminderReceiver.scheduleBackup(this);
         // 是否锁定统一在 onResume 判定，onCreate 不弹指纹，避免冷启动弹两次
     }
     // unlocked 跨 Activity 重建保留会话；其余锁状态用实例字段，
@@ -156,6 +157,7 @@ public class MainActivity extends Activity {
     boolean lockAuthRequired = false;
     boolean lockVisible = false;
     boolean biometricShowing = false;
+    boolean pinWidgetInFlight = false; // 一键添加小组件弹窗期间不盖锁屏/不加FLAG_SECURE，免得澎湃把系统弹窗顶掉
     boolean bioAutoPrompted = false; // 本次锁定只自动弹一次指纹，之后手动点
     android.os.CancellationSignal bioCancel;
     final android.os.Handler lockHandler =
@@ -361,6 +363,12 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        if (pinWidgetInFlight) {
+            // 添加小组件的系统弹窗刚关（确认或取消）：不走锁屏/周期账单逻辑，避免干扰
+            pinWidgetInFlight = false;
+            if (lockVisible) hideLock();
+            return;
+        }
         if (!pinSet()) {
             if (lockVisible) hideLock();
             unlocked = true;
@@ -386,6 +394,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         super.onPause();
+        if (pinWidgetInFlight) return; // 系统添加弹窗在前台，别盖锁屏/FLAG_SECURE 顶掉它
         if (!pinSet()) return;
         if (unlocked && !biometricShowing)
             prefs().edit().putLong("bg_at", System.currentTimeMillis()).apply();
@@ -740,6 +749,8 @@ public class MainActivity extends Activity {
                 }
                 if (uri != null) try (OutputStream o = cr.openOutputStream(uri, "wt")) {
                     o.write(exportJson().getBytes(StandardCharsets.UTF_8));
+                    prefs().edit().putLong("last_auto_backup",
+                        System.currentTimeMillis()).apply();
                 }
             } catch (Exception ignored) {}
         }).start();
@@ -1511,31 +1522,73 @@ public class MainActivity extends Activity {
             toast(!bioOn ? "指纹解锁已开启" : "指纹解锁已关闭"); render();
         }));
         boolean autoBk = prefs().getBoolean("auto_backup", false);
+        int bkH = prefs().getInt("backup_hour", 23);
+        int bkM = prefs().getInt("backup_minute", 0);
+        long lastBk = prefs().getLong("last_auto_backup", 0);
         c.addView(tv("自动备份到下载目录：" + (autoBk
-            ? "已开启（每次记账覆盖「下载/记账本自动备份.json」）" : "未开启")
+            ? "已开启，每天 " + String.format(Locale.US, "%02d:%02d", bkH, bkM)
+                + " 自动备份到「下载/记账本自动备份.json」，记账时也会顺手更新同一文件"
+            : "未开启")
+            + (lastBk > 0 ? "\n上次自动备份：" + dateText(lastBk) : "\n还没自动备份过")
             + (Build.VERSION.SDK_INT < 29 ? "（需安卓 10+）" : ""), 13, MUTED, false));
         c.addView(ghostBtn(autoBk ? "关闭自动备份" : "开启自动备份", v -> {
             prefs().edit().putBoolean("auto_backup", !autoBk).apply();
-            if (!autoBk) autoBackupDownloads();
-            toast(!autoBk ? "已开启，已备份一份到下载目录" : "已关闭自动备份");
+            if (!autoBk) {
+                ReminderReceiver.scheduleBackup(this);
+                autoBackupDownloads();
+                toast("已开启，每天 " + String.format(Locale.US, "%02d:%02d",
+                    prefs().getInt("backup_hour", 23), prefs().getInt("backup_minute", 0))
+                    + " 自动备份");
+            } else {
+                ReminderReceiver.cancelBackup(this);
+                toast("已关闭自动备份");
+            }
             render();
+        }));
+        c.addView(ghostBtn("设置备份时间（当前 "
+            + String.format(Locale.US, "%02d:%02d", bkH, bkM) + "）", v -> {
+            new TimePickerDialog(this, (view, hour, minute) -> {
+                prefs().edit().putInt("backup_hour", hour)
+                    .putInt("backup_minute", minute).apply();
+                if (prefs().getBoolean("auto_backup", false))
+                    ReminderReceiver.scheduleBackup(this);
+                toast("备份时间已设为每天 "
+                    + String.format(Locale.US, "%02d:%02d", hour, minute)
+                    + (prefs().getBoolean("auto_backup", false) ? "" : "（开启自动备份后生效）"));
+                render();
+            }, bkH, bkM, true).show();
         }));
         c.addView(tv("桌面小组件：显示净资产/总欠款/本月支出。"
             + "点下面按钮直接添加；列表里找不到时也可用这个。加到桌面后可长按拖到负一屏", 12, FAINT, false));
         c.addView(ghostBtn("一键添加小组件到桌面", v -> {
-            try {
-                android.appwidget.AppWidgetManager mgr =
-                    android.appwidget.AppWidgetManager.getInstance(this);
-                ComponentName cn = new ComponentName(this, JizhangWidget.class);
-                if (mgr.isRequestPinAppWidgetSupported()) {
-                    boolean ok = mgr.requestPinAppWidget(cn, null, null);
-                    toast(ok ? "在弹窗里确认添加" : "系统没接受，请长按桌面空白处→小组件里添加");
-                } else {
-                    toast("这台手机不支持一键添加，请长按桌面空白处→小组件→记账本净资产");
+            if (pinWidgetInFlight) return;
+            // 等窗口稳定前台再发请求；弹窗期间 onPause 不盖锁屏（见 pinWidgetInFlight），
+            // 否则澎湃OS 上系统添加弹窗一闪而过没法确认。成功不弹 Toast 抢焦点。
+            getWindow().getDecorView().post(() -> {
+                try {
+                    android.appwidget.AppWidgetManager mgr =
+                        android.appwidget.AppWidgetManager.getInstance(this);
+                    ComponentName cn = new ComponentName(this, JizhangWidget.class);
+                    if (!mgr.isRequestPinAppWidgetSupported()) {
+                        toast("这台手机不支持一键添加，请长按桌面空白处→小组件→记账本净资产");
+                        return;
+                    }
+                    Intent cb = new Intent(this, JizhangWidget.class);
+                    cb.setAction(JizhangWidget.ACTION_PINNED);
+                    // 回调必须可变，系统要往里填 EXTRA_APPWIDGET_ID
+                    PendingIntent callback = PendingIntent.getBroadcast(this, 3003, cb,
+                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                    pinWidgetInFlight = true;
+                    boolean ok = mgr.requestPinAppWidget(cn, null, callback);
+                    if (!ok) {
+                        pinWidgetInFlight = false;
+                        toast("系统没接受，请长按桌面空白处→小组件里添加");
+                    }
+                } catch (Exception e) {
+                    pinWidgetInFlight = false;
+                    toast("添加失败：" + e.getMessage());
                 }
-            } catch (Exception e) {
-                toast("添加失败：" + e.getMessage());
-            }
+            });
         }));
         return c;
     }
