@@ -647,15 +647,8 @@ public class MainActivity extends Activity {
         Button neu = d.getButton(AlertDialog.BUTTON_NEUTRAL);
         if (neu != null) neu.setTextColor(AMBER);
     }
-    String yuan(long cents) {
-        return String.format(Locale.CHINA, "¥%,.2f", cents / 100.0);
-    }
-    long parseCents(String s) {
-        String v = s == null ? "" : s.trim().replace(",", "").replace("¥", "");
-        if (!v.matches("-?\\d+(\\.\\d{1,2})?")) return Long.MIN_VALUE;
-        try { return Math.round(Double.parseDouble(v) * 100); }
-        catch (Exception e) { return Long.MIN_VALUE; }
-    }
+    String yuan(long cents) { return LedgerCore.yuan(cents); }
+    long parseCents(String s) { return LedgerCore.parseCents(s); }
     void showUndo(String msg, Runnable undo) {
         undoText.setText(msg);
         while (undoBar.getChildCount() > 1) undoBar.removeViewAt(1);
@@ -684,15 +677,17 @@ public class MainActivity extends Activity {
         return r;
     }
     void load() {
-        try {
-            if (storeFile.exists()) {
-                String s = new String(readAll(new FileInputStream(storeFile)), StandardCharsets.UTF_8);
+        // 主文件损坏时回退到上次保存的 .bak，避免静默变空账本
+        for (File f : new File[]{storeFile, new File(storeFile.getPath() + ".bak")}) {
+            try {
+                if (!f.exists()) continue;
+                String s = new String(readAll(new FileInputStream(f)), StandardCharsets.UTF_8);
                 data = new JSONObject(s);
                 if (accounts() == null || phones() == null || txs() == null) throw new Exception();
                 recurring(); // 旧数据无周期账单字段时补空数组
                 return;
-            }
-        } catch (Exception e) { /* fallthrough */ }
+            } catch (Exception e) { /* 试下一个 */ }
+        }
         data = new JSONObject();
         try {
             data.put("accounts", new JSONArray());
@@ -702,8 +697,16 @@ public class MainActivity extends Activity {
         } catch (Exception e) {}
     }
     void save() {
-        try (FileOutputStream o = new FileOutputStream(storeFile)) {
-            o.write(data.toString().getBytes(StandardCharsets.UTF_8));
+        try {
+            // 原子写：先写临时文件再改名，中途崩溃不损坏账本；旧文件留 .bak
+            File tmp = new File(storeFile.getPath() + ".tmp");
+            try (FileOutputStream o = new FileOutputStream(tmp)) {
+                o.write(data.toString().getBytes(StandardCharsets.UTF_8));
+                o.getFD().sync();
+            }
+            File bak = new File(storeFile.getPath() + ".bak");
+            if (storeFile.exists()) { bak.delete(); storeFile.renameTo(bak); }
+            if (!tmp.renameTo(storeFile)) throw new Exception("rename");
         } catch (Exception e) { toast("保存失败"); }
         JizhangWidget.refreshAll(this);
         if (prefs().getBoolean("auto_backup", false)) autoBackupDownloads();
@@ -712,14 +715,12 @@ public class MainActivity extends Activity {
         return getSharedPreferences("meta", MODE_PRIVATE);
     }
     /** 备份文件名时间戳（北京时间），如 2026-12-16_0939 */
-    static String backupStamp(long ms) {
-        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US);
-        f.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
-        return f.format(new Date(ms));
-    }
+    static String backupStamp(long ms) { return LedgerCore.backupStamp(ms); }
     /** 自动备份到下载目录（安卓10+ 免权限；文件名带备份时间，同分钟覆盖，只保留最近10份） */
     void autoBackupDownloads() {
         if (Build.VERSION.SDK_INT < 29) return;
+        final String snapshot;
+        try { snapshot = exportJson(); } catch (Exception e) { return; }
         new Thread(() -> {
             try {
                 String name = "记账本自动备份_" + backupStamp(System.currentTimeMillis()) + ".json";
@@ -746,7 +747,7 @@ public class MainActivity extends Activity {
                         android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
                 }
                 if (uri != null) try (OutputStream o = cr.openOutputStream(uri, "wt")) {
-                    o.write(exportJson().getBytes(StandardCharsets.UTF_8));
+                    o.write(snapshot.getBytes(StandardCharsets.UTF_8));
                     prefs().edit().putLong("last_auto_backup",
                         System.currentTimeMillis()).apply();
                     pruneAutoBackups(cr);
@@ -778,18 +779,8 @@ public class MainActivity extends Activity {
         while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
         in.close(); return o.toByteArray();
     }
-    long nextId(JSONArray a) {
-        long m = 0;
-        for (int i = 0; i < a.length(); i++) m = Math.max(m, a.optJSONObject(i).optLong("id"));
-        return m + 1;
-    }
-    JSONObject findById(JSONArray a, long id) {
-        for (int i = 0; i < a.length(); i++) {
-            JSONObject o = a.optJSONObject(i);
-            if (o.optLong("id") == id) return o;
-        }
-        return null;
-    }
+    long nextId(JSONArray a) { return LedgerCore.nextId(a); }
+    JSONObject findById(JSONArray a, long id) { return LedgerCore.findById(a, id); }
     String accountName(long id) {
         JSONObject a = findById(accounts(), id);
         return a == null ? "已删账号" : a.optString("name");
@@ -802,39 +793,11 @@ public class MainActivity extends Activity {
     }
 
     /** 免费活动充值：运营商赠送，只加话费余额，不记支出、不扣账号（可选字段，旧备份无此字段） */
-    static boolean isFreeTopup(JSONObject t) { return t.optBoolean("free_topup"); }
+    static boolean isFreeTopup(JSONObject t) { return LedgerCore.isFreeTopup(t); }
 
-    /** 账目对余额/欠款/话费的影响，sign=+1 应用，-1 撤销 */
+    /** 账目对余额/欠款/话费的影响，sign=+1 应用，-1 撤销（核心算法见 LedgerCore） */
     void applyTx(JSONObject t, int sign) throws Exception {
-        long amt = t.optLong("amount_cents") * sign;
-        String kind = t.optString("kind");
-        JSONObject acc = findById(accounts(), t.optLong("account_id"));
-        JSONObject to = t.isNull("to_account_id") ? null : findById(accounts(), t.optLong("to_account_id"));
-        JSONObject ph = t.isNull("phone_id") ? null : findById(phones(), t.optLong("phone_id"));
-        switch (kind) {
-            case "expense":
-                if (!isFreeTopup(t) && acc != null) {
-                    if ("credit".equals(acc.optString("kind")))
-                        acc.put("owed_cents", acc.optLong("owed_cents") + amt);
-                    else acc.put("balance_cents", acc.optLong("balance_cents") - amt);
-                }
-                if (ph != null) ph.put("balance_cents", ph.optLong("balance_cents") + amt);
-                break;
-            case "income":
-                if (acc != null) {
-                    if ("credit".equals(acc.optString("kind")))
-                        acc.put("owed_cents", acc.optLong("owed_cents") - amt);
-                    else acc.put("balance_cents", acc.optLong("balance_cents") + amt);
-                }
-                break;
-            case "repayment":
-                if (acc != null) acc.put("balance_cents", acc.optLong("balance_cents") - amt);
-                if (to != null) to.put("owed_cents", to.optLong("owed_cents") - amt);
-                break;
-            case "phone_deduction":
-                if (ph != null) ph.put("balance_cents", ph.optLong("balance_cents") - amt);
-                break;
-        }
+        LedgerCore.applyTx(accounts(), phones(), t, sign);
     }
     void addTx(String kind, long accId, Long toId, Long phoneId, long cents,
                String category, String note) {
@@ -857,34 +820,15 @@ public class MainActivity extends Activity {
             long now = System.currentTimeMillis();
             t.put("occurred_at", isoUtc(now));
             t.put("occurred_at_beijing", beijing(now));
-            txs().put(t);
             applyTx(t, 1);
+            try { txs().put(t); }
+            catch (Exception e) { applyTx(t, -1); throw e; }
             save(); render();
         } catch (Exception e) { toast("记账失败"); }
     }
-    static String isoUtc(long ms) {
-        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
-        f.setTimeZone(TimeZone.getTimeZone("UTC"));
-        return f.format(new Date(ms));
-    }
-    static String beijing(long ms) {
-        SimpleDateFormat f = new SimpleDateFormat("M月d日 HH:mm", Locale.CHINA);
-        f.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
-        return f.format(new Date(ms));
-    }
-    static long parseIso(String s) {
-        try {
-            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
-            f.setTimeZone(TimeZone.getTimeZone("UTC"));
-            return f.parse(s).getTime();
-        } catch (Exception e) {
-            try {
-                SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-                f.setTimeZone(TimeZone.getTimeZone("UTC"));
-                return f.parse(s).getTime();
-            } catch (Exception e2) { return 0; }
-        }
-    }
+    static String isoUtc(long ms) { return LedgerCore.isoUtc(ms); }
+    static String beijing(long ms) { return LedgerCore.beijing(ms); }
+    static long parseIso(String s) { return LedgerCore.parseIso(s); }
 
     // ---------- 渲染 ----------
     void render() {
@@ -907,39 +851,9 @@ public class MainActivity extends Activity {
             case "backup": renderBackup(); break;
         }
     }
-    long totalBalance() {
-        long s = 0;
-        for (int i = 0; i < accounts().length(); i++) {
-            JSONObject a = accounts().optJSONObject(i);
-            if (!a.optBoolean("archived") && "balance".equals(a.optString("kind")))
-                s += a.optLong("balance_cents");
-        }
-        return s;
-    }
-    long totalOwed() {
-        long s = 0;
-        for (int i = 0; i < accounts().length(); i++) {
-            JSONObject a = accounts().optJSONObject(i);
-            if (!a.optBoolean("archived") && "credit".equals(a.optString("kind")))
-                s += a.optLong("owed_cents");
-        }
-        return s;
-    }
-    long[] monthSums() { // [支出, 收入] 本月（北京时间）
-        Calendar c = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
-        int y = c.get(Calendar.YEAR), m = c.get(Calendar.MONTH);
-        long exp = 0, inc = 0;
-        for (int i = 0; i < txs().length(); i++) {
-            JSONObject t = txs().optJSONObject(i);
-            Calendar tc = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
-            tc.setTimeInMillis(parseIso(t.optString("occurred_at")));
-            if (tc.get(Calendar.YEAR) != y || tc.get(Calendar.MONTH) != m) continue;
-            if ("expense".equals(t.optString("kind")) && !isFreeTopup(t))
-                exp += t.optLong("amount_cents");
-            if ("income".equals(t.optString("kind"))) inc += t.optLong("amount_cents");
-        }
-        return new long[]{exp, inc};
-    }
+    long totalBalance() { return LedgerCore.totalBalance(accounts()); }
+    long totalOwed() { return LedgerCore.totalOwed(accounts()); }
+    long[] monthSums() { return LedgerCore.monthSums(txs(), System.currentTimeMillis()); }
     int daysUntil(int dayOfMonth) {
         Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
         Calendar c = (Calendar) now.clone();
@@ -968,7 +882,8 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(-1, -2);
         hlp.bottomMargin = dp(14);
         hero.setLayoutParams(hlp);
-        long net = totalBalance() - totalOwed();
+        long totBal = totalBalance(), totOwed = totalOwed();
+        long net = totBal - totOwed;
         hero.addView(tv("净资产（余额 − 欠款）", 13, WHITE70, false));
         TextView big = tv(yuan(net), 38, Color.WHITE, true);
         big.setSingleLine(true);
@@ -982,8 +897,8 @@ public class MainActivity extends Activity {
         // 四格指标 2x2
         long[] ms = monthSums();
         String[][] cells = {
-            {"总余额", yuan(totalBalance()), String.valueOf(TEXT)},
-            {"总欠款", yuan(totalOwed()), String.valueOf(totalOwed() > 0 ? GREEN : TEXT)},
+            {"总余额", yuan(totBal), String.valueOf(TEXT)},
+            {"总欠款", yuan(totOwed), String.valueOf(totOwed > 0 ? GREEN : TEXT)},
             {"本月支出", yuan(ms[0]), String.valueOf(GREEN)},
             {"本月收入", yuan(ms[1]), String.valueOf(RED)}};
         for (int r = 0; r < 2; r++) {
@@ -1356,23 +1271,12 @@ public class MainActivity extends Activity {
         c.addView(sectionTitle("近 6 个月收支"));
         // 趋势数据
         Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
-        long[][] trend = new long[6][2];
+        long[][] trend = LedgerCore.trend6(txs(), System.currentTimeMillis());
         String[] labels = new String[6];
         for (int i = 0; i < 6; i++) {
             Calendar mc = (Calendar) now.clone();
             mc.add(Calendar.MONTH, i - 5);
             labels[i] = (mc.get(Calendar.MONTH) + 1) + "月";
-            for (int j = 0; j < txs().length(); j++) {
-                JSONObject t = txs().optJSONObject(j);
-                Calendar tc = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
-                tc.setTimeInMillis(parseIso(t.optString("occurred_at")));
-                if (tc.get(Calendar.YEAR) != mc.get(Calendar.YEAR)
-                        || tc.get(Calendar.MONTH) != mc.get(Calendar.MONTH)) continue;
-                if ("expense".equals(t.optString("kind")) && !isFreeTopup(t))
-                    trend[i][0] += t.optLong("amount_cents");
-                if ("income".equals(t.optString("kind")))
-                    trend[i][1] += t.optLong("amount_cents");
-            }
         }
         long max = 1;
         for (long[] t : trend) max = Math.max(max, Math.max(t[0], t[1]));
@@ -1488,7 +1392,7 @@ public class MainActivity extends Activity {
             + "（首页统计卡显示进度）", 13, MUTED, false));
         c.addView(ghostBtn(budget > 0 ? "修改月预算" : "设置月预算", v -> {
             EditText amt = input("每月预算（元，0=取消）",
-                budget > 0 ? String.format(Locale.US, "%.2f", budget / 100.0) : "", true);
+                budget > 0 ? LedgerCore.plainYuan(budget) : "", true);
             styleDialog(new AlertDialog.Builder(this).setTitle("月预算").setView(amt)
                 .setPositiveButton("保存", (d, w) -> {
                     long cents = parseCents(amt.getText().toString());
@@ -1866,7 +1770,7 @@ public class MainActivity extends Activity {
         Spinner accSp = spinner(names(accs),
             isNew ? 0 : selIndex(accs, existing.optLong("account_id")));
         EditText amt = input("金额（元）", isNew ? ""
-            : String.format(Locale.US, "%.2f", existing.optLong("amount_cents") / 100.0), true);
+            : LedgerCore.plainYuan(existing.optLong("amount_cents")), true);
         EditText day = input("每月几号（1-31）",
             isNew ? "1" : "" + existing.optInt("day_of_month", 1), true);
         EditText cat = input("分类", isNew ? "" : existing.optString("category"), false);
@@ -1930,18 +1834,9 @@ public class MainActivity extends Activity {
         holder[0] = dlg;
         styleDialog(dlg);
     }
-    String currentYm() {
-        Calendar c = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
-        return String.format(Locale.US, "%04d-%02d",
-            c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1);
-    }
+    String currentYm() { return LedgerCore.currentYm(System.currentTimeMillis()); }
     boolean recurringDue(JSONObject r) {
-        if (!r.optBoolean("enabled", true)) return false;
-        if (currentYm().equals(r.optString("last_posted_ym"))) return false;
-        Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
-        int dueDay = Math.min(r.optInt("day_of_month", 1),
-            now.getActualMaximum(Calendar.DAY_OF_MONTH));
-        return now.get(Calendar.DAY_OF_MONTH) >= dueDay;
+        return LedgerCore.recurringDue(r, System.currentTimeMillis());
     }
     void postRecurring(JSONObject r) {
         try {
@@ -1961,8 +1856,9 @@ public class MainActivity extends Activity {
             long now = System.currentTimeMillis();
             t.put("occurred_at", isoUtc(now));
             t.put("occurred_at_beijing", beijing(now));
-            txs().put(t);
             applyTx(t, 1);
+            try { txs().put(t); }
+            catch (Exception e) { applyTx(t, -1); throw e; }
             r.put("last_posted_ym", currentYm());
         } catch (Exception e) {}
     }
@@ -1975,12 +1871,7 @@ public class MainActivity extends Activity {
             JSONObject r = recurring().optJSONObject(i);
             if (!recurringDue(r)) continue;
             // 双保险：本月已有该周期账单的账目就不再记
-            boolean already = false;
-            for (int j = 0; j < txs().length(); j++) {
-                JSONObject t = txs().optJSONObject(j);
-                if (t.optLong("recurring_id", -1) == r.optLong("id")
-                        && currentYm().equals(t.optString("recurring_ym"))) already = true;
-            }
+            boolean already = LedgerCore.recurringPosted(txs(), r.optLong("id"), currentYm());
             if (already) {
                 try { r.put("last_posted_ym", currentYm()); } catch (Exception e) {}
                 continue;
@@ -2239,44 +2130,7 @@ public class MainActivity extends Activity {
         startActivityForResult(i, req);
     }
     String exportJson() throws Exception {
-        JSONObject o = new JSONObject();
-        o.put("format", "ji-zhang-ben-backup");
-        o.put("format_version", 1);
-        o.put("app_name", "记账本");
-        o.put("currency", "CNY");
-        long now = System.currentTimeMillis();
-        o.put("exported_at", isoUtc(now));
-        SimpleDateFormat f = new SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA);
-        f.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
-        o.put("exported_at_beijing", f.format(new Date(now)));
-        // 深拷贝并补 *_yuan
-        JSONArray accs = new JSONArray(accounts().toString());
-        for (int i = 0; i < accs.length(); i++) {
-            JSONObject a = accs.optJSONObject(i);
-            a.put("balance_yuan", a.optLong("balance_cents") / 100.0);
-            a.put("owed_yuan", a.optLong("owed_cents") / 100.0);
-            a.put("credit_limit_yuan", a.optLong("credit_limit_cents") / 100.0);
-        }
-        JSONArray phs = new JSONArray(phones().toString());
-        for (int i = 0; i < phs.length(); i++) {
-            JSONObject p = phs.optJSONObject(i);
-            p.put("balance_yuan", p.optLong("balance_cents") / 100.0);
-            p.put("monthly_fee_yuan", p.optLong("monthly_fee_cents") / 100.0);
-        }
-        o.put("accounts", accs);
-        o.put("phones", phs);
-        o.put("transactions", new JSONArray(txs().toString()));
-        o.put("recurring_bills", new JSONArray(recurring().toString()));
-        o.put("notes", new JSONArray(Arrays.asList(
-            "金额字段 *_cents 单位是分（整数），*_yuan 单位是元；以 cents 为准。",
-            "accounts.kind：balance=余额账号；credit=信用账号（owed_cents 已欠，credit_limit_cents 额度，statement_day 账单日，repayment_day 还款日）。",
-            "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费。",
-            "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
-            "phones.carrier（可选）：运营商（移动/联通/电信/广电/其他）；旧备份无此字段时按手机号段自动识别。",
-            "recurring_bills（可选）：周期账单规则（name/kind/account_id/amount_cents/day_of_month/category/auto=到期自动记账/enabled/last_posted_ym=上次已记月份防重复）；旧备份无此字段按无周期账单处理。",
-            "transactions.attachment（可选）：账目照片文件名，照片文件存在 App 私有目录、不进 JSON 备份；换机导入后照片不在，账目本身不受影响。",
-            "账号和手机号的余额/欠款是导出时的当前值，导入时直接采用。")));
-        return o.toString(2);
+        return LedgerCore.buildExport(data, System.currentTimeMillis()).toString(2);
     }
     String exportCsv() {
         StringBuilder s = new StringBuilder("﻿时间(北京),类型,账号,对方账号,手机号,分类,金额(元),备注\n");
@@ -2293,14 +2147,12 @@ public class MainActivity extends Activity {
              .append(t.isNull("to_account_id") ? "" : csv(accountName(t.optLong("to_account_id")))).append(',')
              .append(t.isNull("phone_id") ? "" : csv(phoneLabel(t.optLong("phone_id")))).append(',')
              .append(csv(t.optString("category"))).append(',')
-             .append(String.format(Locale.US, "%.2f", t.optLong("amount_cents") / 100.0)).append(',')
+             .append(LedgerCore.plainYuan(t.optLong("amount_cents"))).append(',')
              .append(csv(t.optString("note"))).append('\n');
         }
         return s.toString();
     }
-    String csv(String v) {
-        return "\"" + v.replace("\"", "\"\"") + "\"";
-    }
+    String csv(String v) { return LedgerCore.csvCell(v); }
     @Override protected void onActivityResult(int req, int res, Intent d) {
         super.onActivityResult(req, res, d);
         if (res != RESULT_OK || d == null || d.getData() == null) return;
@@ -2328,10 +2180,8 @@ public class MainActivity extends Activity {
                 String text = new String(readAll(getContentResolver().openInputStream(uri)),
                     StandardCharsets.UTF_8);
                 JSONObject o = new JSONObject(text);
-                if (!"ji-zhang-ben-backup".equals(o.optString("format"))
-                        || o.optJSONArray("accounts") == null
-                        || o.optJSONArray("phones") == null
-                        || o.optJSONArray("transactions") == null) {
+                JSONObject cleaned = LedgerCore.sanitizeBackup(o);
+                if (cleaned == null) {
                     toast("不是记账本备份文件，未导入"); return;
                 }
                 styleDialog(new AlertDialog.Builder(this).setTitle("导入备份？")
@@ -2343,14 +2193,7 @@ public class MainActivity extends Activity {
                         + "\n账目照片文件不在备份里，导入后照片不显示，账目不受影响")
                     .setPositiveButton("覆盖导入", (dlg, w) -> {
                         try {
-                            JSONObject nd = new JSONObject();
-                            nd.put("accounts", o.optJSONArray("accounts"));
-                            nd.put("phones", o.optJSONArray("phones"));
-                            nd.put("transactions", o.optJSONArray("transactions"));
-                            nd.put("recurring_bills",
-                                o.optJSONArray("recurring_bills") == null
-                                    ? new JSONArray() : o.optJSONArray("recurring_bills"));
-                            data = nd; recurringChecked = false;
+                            data = cleaned; recurringChecked = false;
                             save(); render(); toast("导入成功");
                         } catch (Exception e) { toast("导入失败"); }
                     }).setNegativeButton("取消", null).create());
@@ -2505,7 +2348,7 @@ public class MainActivity extends Activity {
             box.addView(fieldLabel("账号")); box.addView(accSp);
         }
         EditText amt = input("金额（元）",
-            String.format(Locale.US, "%.2f", t.optLong("amount_cents") / 100.0), true);
+            LedgerCore.plainYuan(t.optLong("amount_cents")), true);
         EditText cat = input("分类", t.optString("category"), false);
         EditText note = input("备注", t.optString("note"), false);
         EditText date = input("日期 yyyy-MM-dd HH:mm",
@@ -2544,6 +2387,14 @@ public class MainActivity extends Activity {
                 if (ms < 0) { toast("日期格式不对，未保存"); return; }
                 if (isTopup && fFree != null && !fFree.isChecked() && accs.isEmpty()) {
                     toast("没有付款账号，未保存"); return;
+                }
+                // 先校验下拉列表非空，再撤销旧影响，避免撤销后取不到新账号把账改坏
+                if (("repayment".equals(kind) && (fromAccs.isEmpty() || toAccs.isEmpty()))
+                        || ("phone_deduction".equals(kind) && phs.isEmpty())
+                        || (isTopup && phs.isEmpty())
+                        || (!"repayment".equals(kind) && !"phone_deduction".equals(kind)
+                            && !isTopup && accs.isEmpty())) {
+                    toast("账号/号码已被删除，未保存"); return;
                 }
                 try {
                     applyTx(t, -1); // 先撤销旧影响
@@ -2802,11 +2653,11 @@ public class MainActivity extends Activity {
             !isNew && "credit".equals(existing.optString("kind")) ? 1 : 0);
         EditText subtype = input("类型说明（微信/花呗/信用卡…）",
             isNew ? "" : existing.optString("subtype"), false);
-        EditText amount = input("当前余额/已欠（元）", isNew ? "0" : String.format(Locale.US, "%.2f",
-            ("credit".equals(existing.optString("kind"))
-                ? existing.optLong("owed_cents") : existing.optLong("balance_cents")) / 100.0), true);
+        EditText amount = input("当前余额/已欠（元）", isNew ? "0" : LedgerCore.plainYuan(
+            "credit".equals(existing.optString("kind"))
+                ? existing.optLong("owed_cents") : existing.optLong("balance_cents")), true);
         EditText limit = input("总额度（元，信用账号）", isNew ? "0"
-            : String.format(Locale.US, "%.2f", existing.optLong("credit_limit_cents") / 100.0), true);
+            : LedgerCore.plainYuan(existing.optLong("credit_limit_cents")), true);
         EditText stmt = input("账单日（1-31，可空）",
             isNew || existing.isNull("statement_day") ? "" : "" + existing.optInt("statement_day"), true);
         EditText repay = input("还款日（1-31，可空）",
@@ -2841,19 +2692,20 @@ public class MainActivity extends Activity {
                 try {
                     if (name.getText().toString().trim().isEmpty()) { toast("账号名不能为空"); return; }
                     String kind = kindSp.getSelectedItemPosition() == 1 ? "credit" : "balance";
+                    // 全部校验通过后才改数据，校验失败不污染内存中的旧账号
+                    long cents = parseCents(amount.getText().toString());
+                    if (cents == Long.MIN_VALUE) { toast("金额不对，未保存"); return; }
+                    if ("credit".equals(kind) && cents < 0) { toast("已欠不能为负"); return; }
+                    long lim = parseCents(limit.getText().toString());
+                    if (lim == Long.MIN_VALUE || lim < 0) { toast("额度不对，未保存"); return; }
                     JSONObject a = isNew ? newAccount(name.getText().toString(), kind,
                         subtype.getText().toString()) : existing;
                     a.put("name", name.getText().toString());
                     a.put("kind", kind);
                     a.put("kind_label", "credit".equals(kind) ? "信用账号" : "余额账号");
                     a.put("subtype", subtype.getText().toString());
-                    long cents = parseCents(amount.getText().toString());
-                    if (cents == Long.MIN_VALUE) { toast("金额不对，未保存"); return; }
-                    if ("credit".equals(kind) && cents < 0) { toast("已欠不能为负"); return; }
                     if ("credit".equals(kind)) a.put("owed_cents", cents);
                     else a.put("balance_cents", cents);
-                    long lim = parseCents(limit.getText().toString());
-                    if (lim == Long.MIN_VALUE || lim < 0) { toast("额度不对，未保存"); return; }
                     a.put("credit_limit_cents", lim);
                     a.put("statement_day", parseDay(stmt.getText().toString()));
                     a.put("repayment_day", parseDay(repay.getText().toString()));
@@ -2886,9 +2738,9 @@ public class MainActivity extends Activity {
         }
         Spinner carrier = spinner(carrierOpts, carrierSel);
         EditText bal = input("当前话费余额（元）", isNew ? "0"
-            : String.format(Locale.US, "%.2f", existing.optLong("balance_cents") / 100.0), true);
+            : LedgerCore.plainYuan(existing.optLong("balance_cents")), true);
         EditText fee = input("自定义月租（元）", isNew ? "0"
-            : String.format(Locale.US, "%.2f", existing.optLong("monthly_fee_cents") / 100.0), true);
+            : LedgerCore.plainYuan(existing.optLong("monthly_fee_cents")), true);
         EditText day = input("每月扣费日（1-31，可空）",
             isNew || existing.isNull("billing_day") ? "" : "" + existing.optInt("billing_day"), true);
         box.addView(fieldLabel("手机号")); box.addView(number);
@@ -2909,6 +2761,10 @@ public class MainActivity extends Activity {
             .setPositiveButton("保存", (d, w) -> {
                 try {
                     if (number.getText().toString().trim().isEmpty()) { toast("手机号不能为空"); return; }
+                    long bc = parseCents(bal.getText().toString());
+                    if (bc == Long.MIN_VALUE) { toast("话费余额不对，未保存"); return; }
+                    long fc = parseCents(fee.getText().toString());
+                    if (fc == Long.MIN_VALUE || fc < 0) { toast("月租不对，未保存"); return; }
                     JSONObject p = isNew ? new JSONObject() : existing;
                     if (isNew) { p.put("id", nextId(phones())); p.put("note", ""); }
                     p.put("number", number.getText().toString());
@@ -2916,11 +2772,7 @@ public class MainActivity extends Activity {
                     String carrierSelText = carrierOpts.get(carrier.getSelectedItemPosition());
                     p.put("carrier", carrierSelText.startsWith("自动识别")
                         ? detectCarrier(number.getText().toString()) : carrierSelText);
-                    long bc = parseCents(bal.getText().toString());
-                    if (bc == Long.MIN_VALUE) { toast("话费余额不对，未保存"); return; }
                     p.put("balance_cents", bc);
-                    long fc = parseCents(fee.getText().toString());
-                    if (fc == Long.MIN_VALUE || fc < 0) { toast("月租不对，未保存"); return; }
                     p.put("monthly_fee_cents", fc);
                     p.put("billing_day", parseDay(day.getText().toString()));
                     if (isNew) phones().put(p);
@@ -2969,7 +2821,7 @@ public class MainActivity extends Activity {
     }
     void dialogDeduct(JSONObject p) {
         EditText amt = input("本月实际扣费（元）",
-            String.format(Locale.US, "%.2f", p.optLong("monthly_fee_cents") / 100.0), true);
+            LedgerCore.plainYuan(p.optLong("monthly_fee_cents")), true);
         styleDialog(new AlertDialog.Builder(this).setTitle("记话费扣费 " + phoneLabel(p.optLong("id")))
             .setView(amt)
             .setPositiveButton("保存", (d, w) -> {

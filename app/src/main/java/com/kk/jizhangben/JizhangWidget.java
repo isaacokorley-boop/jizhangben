@@ -89,12 +89,10 @@ public class JizhangWidget extends AppWidgetProvider {
                         StandardCharsets.UTF_8);
                     JSONObject data = new JSONObject(s);
                     JSONArray accs = data.optJSONArray("accounts");
-                    if (accs != null) for (int i = 0; i < accs.length(); i++) {
-                        JSONObject a = accs.optJSONObject(i);
-                        if (a == null || a.optBoolean("archived")) continue;
-                        if ("credit".equals(a.optString("kind"))) owed += a.optLong("owed_cents");
-                        else balance += a.optLong("balance_cents");
-                    }
+                    balance = LedgerCore.totalBalance(accs);
+                    owed = LedgerCore.totalOwed(accs);
+                    monthExp = LedgerCore.monthSums(data.optJSONArray("transactions"),
+                        System.currentTimeMillis())[0];
                     JSONArray txs = data.optJSONArray("transactions");
                     Calendar now = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
                     if (txs != null) for (int i = 0; i < txs.length(); i++) {
@@ -123,20 +121,5 @@ public class JizhangWidget extends AppWidgetProvider {
             return fallback(ctx);
         }
     }
-    static long parseIso(String s) {
-        if (s == null || s.isEmpty()) return 0;
-        try {
-            java.text.SimpleDateFormat f =
-                new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
-            f.setTimeZone(TimeZone.getTimeZone("UTC"));
-            return f.parse(s).getTime();
-        } catch (Exception e) {
-            try {
-                java.text.SimpleDateFormat f =
-                    new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-                f.setTimeZone(TimeZone.getTimeZone("UTC"));
-                return f.parse(s).getTime();
-            } catch (Exception e2) { return 0; }
-        }
-    }
+    static long parseIso(String s) { return LedgerCore.parseIso(s); }
 }

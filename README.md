@@ -52,6 +52,8 @@ ANDROID_JAR=/path/to/android.jar BUILD_TOOLS=/path/to/build-tools ./build.sh
 ```
 app/src/main/AndroidManifest.xml
 app/src/main/java/com/kk/jizhangben/MainActivity.java   # 主逻辑（UI+数据+导入导出）
+app/src/main/java/com/kk/jizhangben/LedgerCore.java     # 记账核心算法（纯逻辑，金额整数分运算，可 JVM 测试）
+tests/                                                  # 核心算法单元测试（不进 APK，跑法见 LedgerCoreTest.java 头注释）
 app/src/main/java/com/kk/jizhangben/ReminderReceiver.java # 还款/话费本地通知
 app/src/main/java/com/kk/jizhangben/JizhangWidget.java    # 桌面小组件
 build.sh                                               # 手工编译脚本

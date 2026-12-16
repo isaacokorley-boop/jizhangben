@@ -76,47 +76,11 @@ public class ReminderReceiver extends BroadcastReceiver {
             if (!f.exists()) return false;
             JSONObject data = new JSONObject(new String(
                 readAll(new FileInputStream(f)), StandardCharsets.UTF_8));
-            JSONObject o = new JSONObject();
-            o.put("format", "ji-zhang-ben-backup");
-            o.put("format_version", 1);
-            o.put("app_name", "记账本");
-            o.put("currency", "CNY");
             long now = System.currentTimeMillis();
-            SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-            iso.setTimeZone(TimeZone.getTimeZone("UTC"));
-            o.put("exported_at", iso.format(new Date(now)));
-            SimpleDateFormat bj = new SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA);
-            bj.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
-            o.put("exported_at_beijing", bj.format(new Date(now)));
-            JSONArray accs = data.optJSONArray("accounts");
-            if (accs == null) accs = new JSONArray();
-            for (int i = 0; i < accs.length(); i++) {
-                JSONObject a = accs.optJSONObject(i);
-                a.put("balance_yuan", a.optLong("balance_cents") / 100.0);
-                a.put("owed_yuan", a.optLong("owed_cents") / 100.0);
-                a.put("credit_limit_yuan", a.optLong("credit_limit_cents") / 100.0);
-            }
-            JSONArray phs = data.optJSONArray("phones");
-            if (phs == null) phs = new JSONArray();
-            for (int i = 0; i < phs.length(); i++) {
-                JSONObject ph = phs.optJSONObject(i);
-                ph.put("balance_yuan", ph.optLong("balance_cents") / 100.0);
-                ph.put("monthly_fee_yuan", ph.optLong("monthly_fee_cents") / 100.0);
-            }
-            o.put("accounts", accs);
-            o.put("phones", phs);
-            o.put("transactions", data.optJSONArray("transactions") == null
-                ? new JSONArray() : data.optJSONArray("transactions"));
-            o.put("recurring_bills", data.optJSONArray("recurring_bills") == null
-                ? new JSONArray() : data.optJSONArray("recurring_bills"));
-            o.put("notes", new JSONArray(Arrays.asList(
-                "金额字段 *_cents 单位是分（整数），*_yuan 单位是元；以 cents 为准。",
-                "accounts.kind：balance=余额账号；credit=信用账号。",
-                "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费。",
-                "账目照片文件存 App 私有目录、不进 JSON 备份。")));
-            SimpleDateFormat stamp = new SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US);
-            stamp.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
-            String name = "记账本自动备份_" + stamp.format(new Date(now)) + ".json";
+            for (String k : new String[]{"accounts", "phones", "transactions"})
+                if (data.optJSONArray(k) == null) data.put(k, new JSONArray());
+            JSONObject o = LedgerCore.buildExport(data, now);
+            String name = "记账本自动备份_" + LedgerCore.backupStamp(now) + ".json";
             ContentResolver cr = ctx.getContentResolver();
             android.net.Uri uri = null;
             try (android.database.Cursor cur = cr.query(
@@ -275,9 +239,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         x.set(Calendar.SECOND, 0); x.set(Calendar.MILLISECOND, 0);
         return x.getTimeInMillis();
     }
-    static String yuan(long cents) {
-        return String.format(Locale.US, "¥%,.2f", cents / 100.0);
-    }
+    static String yuan(long cents) { return LedgerCore.yuan(cents); }
     static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         byte[] buf = new byte[8192]; int n;

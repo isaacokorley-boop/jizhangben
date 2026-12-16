@@ -1,0 +1,355 @@
+package com.kk.jizhangben;
+
+import org.json.*;
+import java.math.BigInteger;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+/**
+ * 记账核心算法（纯逻辑，不依赖 Android UI，可在 JVM 上单元测试）。
+ * 金额一律用 long 分（cents）整数运算，不用浮点，避免精度误差。
+ */
+final class LedgerCore {
+    private LedgerCore() {}
+
+    static final TimeZone BJ = TimeZone.getTimeZone("Asia/Shanghai");
+    static final TimeZone UTC = TimeZone.getTimeZone("UTC");
+
+    // ---------- 金额解析/格式化（整数运算，无浮点） ----------
+    /** 解析元字符串为分；非法返回 Long.MIN_VALUE。接受 "12"、"12.3"、"-12.34"，最多两位小数。 */
+    static long parseCents(String s) {
+        String v = s == null ? "" : s.trim().replace(",", "").replace("¥", "");
+        if (!v.matches("-?\\d+(\\.\\d{1,2})?")) return Long.MIN_VALUE;
+        try {
+            boolean neg = v.startsWith("-");
+            String body = neg ? v.substring(1) : v;
+            int dot = body.indexOf('.');
+            String intPart = dot < 0 ? body : body.substring(0, dot);
+            String frac = dot < 0 ? "00" : (body.substring(dot + 1) + "00").substring(0, 2);
+            BigInteger cents = new BigInteger(intPart)
+                .multiply(BigInteger.valueOf(100)).add(new BigInteger(frac));
+            if (cents.compareTo(BigInteger.valueOf(Long.MAX_VALUE / 2)) > 0)
+                return Long.MIN_VALUE; // 超大金额拒绝，防 long 溢出
+            long r = cents.longValue();
+            return neg ? -r : r;
+        } catch (Exception e) { return Long.MIN_VALUE; }
+    }
+
+    /** 分 -> "¥1,234.56"（负数 "¥-1,234.56"），整数运算大额不丢分。 */
+    static String yuan(long cents) {
+        long abs = Math.abs(cents);
+        String intPart = String.format(Locale.US, "%,d", abs / 100);
+        return "¥" + (cents < 0 ? "-" : "") + intPart
+            + String.format(Locale.US, ".%02d", abs % 100);
+    }
+
+    /** 分 -> "1234.56"（编辑框回填用，无千分位）。 */
+    static String plainYuan(long cents) {
+        long abs = Math.abs(cents);
+        return (cents < 0 ? "-" : "") + (abs / 100)
+            + String.format(Locale.US, ".%02d", abs % 100);
+    }
+
+    // ---------- 日期（SimpleDateFormat 非线程安全，用 ThreadLocal） ----------
+    private static final ThreadLocal<SimpleDateFormat> ISO_UTC =
+        ThreadLocal.withInitial(() -> fmt("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", UTC));
+    private static final ThreadLocal<SimpleDateFormat> ISO_UTC_S =
+        ThreadLocal.withInitial(() -> fmt("yyyy-MM-dd'T'HH:mm:ss'Z'", UTC));
+    private static final ThreadLocal<SimpleDateFormat> BJ_TEXT =
+        ThreadLocal.withInitial(() -> fmt("M月d日 HH:mm", BJ));
+    private static final ThreadLocal<SimpleDateFormat> STAMP =
+        ThreadLocal.withInitial(() -> fmt("yyyy-MM-dd_HHmm", BJ));
+
+    private static SimpleDateFormat fmt(String p, TimeZone tz) {
+        SimpleDateFormat f = new SimpleDateFormat(p, Locale.US);
+        f.setTimeZone(tz);
+        f.setLenient(false);
+        return f;
+    }
+    static String isoUtc(long ms) { return ISO_UTC.get().format(new Date(ms)); }
+    static String beijing(long ms) { return BJ_TEXT.get().format(new Date(ms)); }
+    static String backupStamp(long ms) { return STAMP.get().format(new Date(ms)); }
+    static long parseIso(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        try { return ISO_UTC.get().parse(s).getTime(); }
+        catch (Exception e) {
+            try { return ISO_UTC_S.get().parse(s).getTime(); }
+            catch (Exception e2) { return 0; }
+        }
+    }
+    static String currentYm(long nowMs) {
+        Calendar c = Calendar.getInstance(BJ);
+        c.setTimeInMillis(nowMs);
+        return String.format(Locale.US, "%04d-%02d",
+            c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1);
+    }
+
+    // ---------- 基础查找（容忍脏数据：非对象元素跳过） ----------
+    static JSONObject findById(JSONArray a, long id) {
+        if (a == null) return null;
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o != null && o.optLong("id") == id) return o;
+        }
+        return null;
+    }
+    static long nextId(JSONArray a) {
+        long m = 0;
+        if (a != null) for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o != null) m = Math.max(m, o.optLong("id"));
+        }
+        return m + 1;
+    }
+    static boolean isFreeTopup(JSONObject t) {
+        return t != null && t.optBoolean("free_topup");
+    }
+
+    /**
+     * 账目对余额/欠款/话费的影响，sign=+1 应用，-1 撤销（严格互逆）。
+     * expense: 余额账号扣余额 / 信用账号加欠款；带 phone_id 时话费余额同步加（充话费）；
+     *          free_topup 只加话费，不动账号。
+     * income:  余额账号加余额 / 信用账号减欠款。
+     * repayment: 余额账号扣余额，信用账号减欠款（净资产不变）。
+     * phone_deduction: 只扣话费余额（充值时已记支出，不重复记）。
+     * 账号/号码已删除时对应一侧跳过，不影响其他账号。
+     */
+    static void applyTx(JSONArray accounts, JSONArray phones, JSONObject t, int sign)
+            throws Exception {
+        long amt = t.optLong("amount_cents") * sign;
+        String kind = t.optString("kind");
+        JSONObject acc = findById(accounts, t.optLong("account_id"));
+        JSONObject to = t.isNull("to_account_id") ? null
+            : findById(accounts, t.optLong("to_account_id"));
+        JSONObject ph = t.isNull("phone_id") ? null
+            : findById(phones, t.optLong("phone_id"));
+        switch (kind) {
+            case "expense":
+                if (!isFreeTopup(t) && acc != null) {
+                    if ("credit".equals(acc.optString("kind")))
+                        acc.put("owed_cents", acc.optLong("owed_cents") + amt);
+                    else acc.put("balance_cents", acc.optLong("balance_cents") - amt);
+                }
+                if (ph != null) ph.put("balance_cents", ph.optLong("balance_cents") + amt);
+                break;
+            case "income":
+                if (acc != null) {
+                    if ("credit".equals(acc.optString("kind")))
+                        acc.put("owed_cents", acc.optLong("owed_cents") - amt);
+                    else acc.put("balance_cents", acc.optLong("balance_cents") + amt);
+                }
+                break;
+            case "repayment":
+                if (acc != null) acc.put("balance_cents", acc.optLong("balance_cents") - amt);
+                if (to != null) to.put("owed_cents", to.optLong("owed_cents") - amt);
+                break;
+            case "phone_deduction":
+                if (ph != null) ph.put("balance_cents", ph.optLong("balance_cents") - amt);
+                break;
+        }
+    }
+
+    // ---------- 汇总（归档账号不计入；净资产 = 总余额 − 总欠款） ----------
+    static long totalBalance(JSONArray accounts) {
+        long s = 0;
+        if (accounts != null) for (int i = 0; i < accounts.length(); i++) {
+            JSONObject a = accounts.optJSONObject(i);
+            if (a != null && !a.optBoolean("archived")
+                    && "balance".equals(a.optString("kind")))
+                s += a.optLong("balance_cents");
+        }
+        return s;
+    }
+    static long totalOwed(JSONArray accounts) {
+        long s = 0;
+        if (accounts != null) for (int i = 0; i < accounts.length(); i++) {
+            JSONObject a = accounts.optJSONObject(i);
+            if (a != null && !a.optBoolean("archived")
+                    && "credit".equals(a.optString("kind")))
+                s += a.optLong("owed_cents");
+        }
+        return s;
+    }
+    static long netAssets(JSONArray accounts) {
+        return totalBalance(accounts) - totalOwed(accounts);
+    }
+
+    /** 本月 [支出, 收入]（北京时间）；免费充值不算支出，还款/话费扣费不算收支。 */
+    static long[] monthSums(JSONArray txs, long nowMs) {
+        Calendar now = Calendar.getInstance(BJ);
+        now.setTimeInMillis(nowMs);
+        return monthSums(txs, now.get(Calendar.YEAR), now.get(Calendar.MONTH));
+    }
+    static long[] monthSums(JSONArray txs, int year, int month0) {
+        long exp = 0, inc = 0;
+        if (txs != null) for (int i = 0; i < txs.length(); i++) {
+            JSONObject t = txs.optJSONObject(i);
+            if (t == null) continue;
+            long ms = parseIso(t.optString("occurred_at"));
+            if (ms <= 0) continue;
+            Calendar tc = Calendar.getInstance(BJ);
+            tc.setTimeInMillis(ms);
+            if (tc.get(Calendar.YEAR) != year || tc.get(Calendar.MONTH) != month0) continue;
+            if ("expense".equals(t.optString("kind")) && !isFreeTopup(t))
+                exp += t.optLong("amount_cents");
+            else if ("income".equals(t.optString("kind")))
+                inc += t.optLong("amount_cents");
+        }
+        return new long[]{exp, inc};
+    }
+
+    /** 近 6 个月收支趋势 [6][支出,收入]，单趟扫描（旧实现扫 6 趟）。 */
+    static long[][] trend6(JSONArray txs, long nowMs) {
+        long[][] trend = new long[6][2];
+        Calendar now = Calendar.getInstance(BJ);
+        now.setTimeInMillis(nowMs);
+        int base = now.get(Calendar.YEAR) * 12 + now.get(Calendar.MONTH) - 5;
+        if (txs != null) for (int i = 0; i < txs.length(); i++) {
+            JSONObject t = txs.optJSONObject(i);
+            if (t == null) continue;
+            long ms = parseIso(t.optString("occurred_at"));
+            if (ms <= 0) continue;
+            Calendar tc = Calendar.getInstance(BJ);
+            tc.setTimeInMillis(ms);
+            int idx = tc.get(Calendar.YEAR) * 12 + tc.get(Calendar.MONTH) - base;
+            if (idx < 0 || idx >= 6) continue;
+            if ("expense".equals(t.optString("kind")) && !isFreeTopup(t))
+                trend[idx][0] += t.optLong("amount_cents");
+            else if ("income".equals(t.optString("kind")))
+                trend[idx][1] += t.optLong("amount_cents");
+        }
+        return trend;
+    }
+
+    // ---------- 周期账单 ----------
+    static boolean recurringDue(JSONObject r, long nowMs) {
+        if (r == null || !r.optBoolean("enabled", true)) return false;
+        if (currentYm(nowMs).equals(r.optString("last_posted_ym"))) return false;
+        Calendar now = Calendar.getInstance(BJ);
+        now.setTimeInMillis(nowMs);
+        int dueDay = Math.min(Math.max(1, r.optInt("day_of_month", 1)),
+            now.getActualMaximum(Calendar.DAY_OF_MONTH));
+        return now.get(Calendar.DAY_OF_MONTH) >= dueDay;
+    }
+    /** 本月是否已生成过该周期账单的账目（防重复双保险）。 */
+    static boolean recurringPosted(JSONArray txs, long recurringId, String ym) {
+        if (txs != null) for (int i = 0; i < txs.length(); i++) {
+            JSONObject t = txs.optJSONObject(i);
+            if (t != null && t.optLong("recurring_id", -1) == recurringId
+                    && ym.equals(t.optString("recurring_ym"))) return true;
+        }
+        return false;
+    }
+
+    // ---------- 备份导出/导入 ----------
+    static JSONObject buildExport(JSONObject data, long nowMs) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("format", "ji-zhang-ben-backup");
+        o.put("format_version", 1);
+        o.put("app_name", "记账本");
+        o.put("currency", "CNY");
+        o.put("exported_at", isoUtc(nowMs));
+        SimpleDateFormat f = new SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA);
+        f.setTimeZone(BJ);
+        o.put("exported_at_beijing", f.format(new Date(nowMs)));
+        JSONArray accs = new JSONArray(data.optJSONArray("accounts").toString());
+        for (int i = 0; i < accs.length(); i++) {
+            JSONObject a = accs.optJSONObject(i);
+            if (a == null) continue;
+            a.put("balance_yuan", a.optLong("balance_cents") / 100.0);
+            a.put("owed_yuan", a.optLong("owed_cents") / 100.0);
+            a.put("credit_limit_yuan", a.optLong("credit_limit_cents") / 100.0);
+        }
+        JSONArray phs = new JSONArray(data.optJSONArray("phones").toString());
+        for (int i = 0; i < phs.length(); i++) {
+            JSONObject p = phs.optJSONObject(i);
+            if (p == null) continue;
+            p.put("balance_yuan", p.optLong("balance_cents") / 100.0);
+            p.put("monthly_fee_yuan", p.optLong("monthly_fee_cents") / 100.0);
+        }
+        o.put("accounts", accs);
+        o.put("phones", phs);
+        o.put("transactions", new JSONArray(data.optJSONArray("transactions").toString()));
+        JSONArray rec = data.optJSONArray("recurring_bills");
+        o.put("recurring_bills", rec == null ? new JSONArray() : new JSONArray(rec.toString()));
+        o.put("notes", new JSONArray(Arrays.asList(
+            "金额字段 *_cents 单位是分（整数），*_yuan 单位是元；以 cents 为准。",
+            "accounts.kind：balance=余额账号；credit=信用账号（owed_cents 已欠，credit_limit_cents 额度，statement_day 账单日，repayment_day 还款日）。",
+            "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费。",
+            "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
+            "phones.carrier（可选）：运营商（移动/联通/电信/广电/其他）；旧备份无此字段时按手机号段自动识别。",
+            "recurring_bills（可选）：周期账单规则（name/kind/account_id/amount_cents/day_of_month/category/auto=到期自动记账/enabled/last_posted_ym=上次已记月份防重复）；旧备份无此字段按无周期账单处理。",
+            "transactions.attachment（可选）：账目照片文件名，照片文件存在 App 私有目录、不进 JSON 备份；换机导入后照片不在，账目本身不受影响。",
+            "账号和手机号的余额/欠款是导出时的当前值，导入时直接采用。")));
+        return o;
+    }
+
+    /**
+     * 校验并清洗导入备份，返回可直接采用的 data；不是记账本备份返回 null。
+     * 清洗：丢弃非对象元素；重复/缺失 id 重新分配（账目引用指向首个同 id 账号）；
+     * 负账目金额取绝对值；负额度/负月租归零；未知账号 kind 归为 balance。
+     */
+    static JSONObject sanitizeBackup(JSONObject o) {
+        try {
+            if (o == null || !"ji-zhang-ben-backup".equals(o.optString("format"))
+                    || o.optJSONArray("accounts") == null
+                    || o.optJSONArray("phones") == null
+                    || o.optJSONArray("transactions") == null) return null;
+            JSONObject nd = new JSONObject();
+            JSONArray accs = cleanArray(o.optJSONArray("accounts"));
+            for (int i = 0; i < accs.length(); i++) {
+                JSONObject a = accs.optJSONObject(i);
+                if (!"credit".equals(a.optString("kind"))) a.put("kind", "balance");
+                if (a.optLong("credit_limit_cents") < 0) a.put("credit_limit_cents", 0);
+            }
+            JSONArray phs = cleanArray(o.optJSONArray("phones"));
+            for (int i = 0; i < phs.length(); i++) {
+                JSONObject p = phs.optJSONObject(i);
+                if (p.optLong("monthly_fee_cents") < 0) p.put("monthly_fee_cents", 0);
+            }
+            JSONArray txs = cleanArray(o.optJSONArray("transactions"));
+            for (int i = 0; i < txs.length(); i++) {
+                JSONObject t = txs.optJSONObject(i);
+                long amt = t.optLong("amount_cents");
+                if (amt < 0) {
+                    t.put("amount_cents", -amt);
+                    t.put("amount_yuan", -amt / 100.0);
+                }
+            }
+            JSONArray rec = o.optJSONArray("recurring_bills");
+            nd.put("accounts", accs);
+            nd.put("phones", phs);
+            nd.put("transactions", txs);
+            nd.put("recurring_bills", rec == null ? new JSONArray() : cleanArray(rec));
+            return nd;
+        } catch (Exception e) { return null; }
+    }
+
+    /** 深拷贝数组，只保留对象元素，id 缺失/重复的重新分配唯一 id。 */
+    private static JSONArray cleanArray(JSONArray src) throws Exception {
+        JSONArray out = new JSONArray();
+        Set<Long> seen = new HashSet<>();
+        long maxId = 0;
+        for (int i = 0; i < src.length(); i++) {
+            JSONObject o = src.optJSONObject(i);
+            if (o != null) maxId = Math.max(maxId, o.optLong("id"));
+        }
+        for (int i = 0; i < src.length(); i++) {
+            JSONObject o = src.optJSONObject(i);
+            if (o == null) continue;
+            JSONObject c = new JSONObject(o.toString());
+            long id = c.optLong("id");
+            if (id <= 0 || seen.contains(id)) {
+                id = ++maxId;
+                c.put("id", id);
+            }
+            seen.add(id);
+            out.put(c);
+        }
+        return out;
+    }
+
+    static String csvCell(String v) {
+        return "\"" + (v == null ? "" : v).replace("\"", "\"\"") + "\"";
+    }
+}
