@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 最标准最小集（与能添加的 1.7 一致）：不要加 previewLayout/previewImage/
-     minResize/maxResize 等额外属性，澎湃OS 小部件列表可能因此不收录 -->
+<!-- 小米澎湃OS 官方规范：手机小部件只支持 2x2 / 4x2 / 4x4 三种尺寸。
+     原 3x2（180dp）拖到负一屏提示「不支持该尺寸」，改标准 4x2：
+     minWidth=70*4-30=250dp，minHeight=70*2-30=110dp，targetCell 4x2。
+     minResize 锁住下限不小于 4x2，避免缩到负一屏不支持的尺寸。
+     不加 previewLayout/previewImage 等额外属性（2.3 结论：列表收录风险），
+     不加任何厂商标识。 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:minWidth="180dp"
+    android:minWidth="250dp"
     android:minHeight="110dp"
-    android:targetCellWidth="3"
+    android:minResizeWidth="250dp"
+    android:minResizeHeight="110dp"
+    android:targetCellWidth="4"
     android:targetCellHeight="2"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_jizhang"

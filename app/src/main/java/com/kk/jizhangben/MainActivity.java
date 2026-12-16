@@ -160,6 +160,7 @@ public class MainActivity extends Activity {
     boolean pinWidgetInFlight = false; // 一键添加小组件弹窗期间不盖锁屏/不加FLAG_SECURE，免得澎湃把系统弹窗顶掉
     long pinWidgetRequestedAt = 0; // 请求时刻：系统没弹窗时超时清标记，免得按钮被永久吞掉没反应
     boolean pinWidgetPaused = false; // 请求后是否真进过后台（系统弹窗拉起会触发 onPause）
+    int pinWidgetCountBefore = -1; // 请求前桌面已有小组件个数，回来核对是否真添加成功
     boolean bioAutoPrompted = false; // 本次锁定只自动弹一次指纹，之后手动点
     android.os.CancellationSignal bioCancel;
     final android.os.Handler lockHandler =
@@ -369,6 +370,14 @@ public class MainActivity extends Activity {
             // 添加小组件的系统弹窗刚关（确认或取消）：不走锁屏/周期账单逻辑，避免干扰
             pinWidgetInFlight = false; pinWidgetPaused = false;
             if (lockVisible) hideLock();
+            // 核对是否真添加了：澎湃上弹窗确认后可能没反应，不能假装成功
+            int now = widgetCount();
+            if (pinWidgetCountBefore >= 0 && now > pinWidgetCountBefore) {
+                toast("小组件已添加到桌面，长按它可拖到负一屏");
+            } else if (pinWidgetCountBefore >= 0) {
+                showWidgetGuide("刚才没有添加成功（系统弹窗确认后没生效是澎湃的限制）。\n\n");
+            }
+            pinWidgetCountBefore = -1;
             return;
         }
         if (!pinSet()) {
@@ -1585,54 +1594,78 @@ public class MainActivity extends Activity {
                 render();
             }, bkH, bkM, true).show();
         }));
-        c.addView(tv("桌面小组件：显示净资产/总欠款/本月支出。"
-            + "点下面按钮直接添加；列表里找不到时也可用这个。加到桌面后可长按拖到负一屏", 12, FAINT, false));
-        c.addView(ghostBtn("一键添加小组件到桌面", v -> {
-            // 2.4 坏因：系统接受请求却没弹窗时 pinWidgetInFlight 永不清，
-            // 之后每次点击都被静默 return 吞掉，看起来按钮没反应。
-            // 现在：点击必有反馈；超时没弹窗就清标记并提示手动路径，可重试。
-            if (pinWidgetInFlight
-                    && System.currentTimeMillis() - pinWidgetRequestedAt < 4000) {
-                toast("正在添加小组件，请在弹窗里确认；没弹窗的话稍等几秒再点");
-                return;
-            }
-            pinWidgetInFlight = false; pinWidgetPaused = false;
-            toast("正在打开添加小组件弹窗…");
-            getWindow().getDecorView().post(() -> {
-                try {
-                    android.appwidget.AppWidgetManager mgr =
-                        android.appwidget.AppWidgetManager.getInstance(this);
-                    ComponentName cn = new ComponentName(this, JizhangWidget.class);
-                    if (Build.VERSION.SDK_INT < 26
-                            || !mgr.isRequestPinAppWidgetSupported()) {
-                        toast("这台手机不支持一键添加，请长按桌面空白处→小组件→记账本净资产");
-                        return;
-                    }
-                    pinWidgetInFlight = true; pinWidgetPaused = false;
-                    pinWidgetRequestedAt = System.currentTimeMillis();
-                    // 不传 callback：澎湃上带可变 callback 时弹窗不出现；
-                    // 添加成功由小组件 onUpdate 刷新，不需要回调。
-                    boolean ok = mgr.requestPinAppWidget(cn, null, null);
-                    if (!ok) {
-                        pinWidgetInFlight = false;
-                        toast("系统没接受一键添加，请长按桌面空白处→小组件→记账本净资产");
-                        return;
-                    }
-                    // 系统说接受了但可能根本没弹窗（澎湃侧载常见）：
-                    // 4 秒内没进后台（弹窗没拉起）就清标记并给手动路径，按钮可再点。
-                    lockHandler.postDelayed(() -> {
-                        if (pinWidgetInFlight && !pinWidgetPaused) {
-                            pinWidgetInFlight = false;
-                            toast("系统没弹出添加窗口，请长按桌面空白处→小组件→记账本净资产");
-                        }
-                    }, 4000);
-                } catch (Exception e) {
-                    pinWidgetInFlight = false;
-                    toast("添加失败，请长按桌面空白处→小组件→记账本净资产");
-                }
-            });
-        }));
+        c.addView(tv("桌面小组件：显示净资产/总欠款/本月支出。注意：系统接口只能把小组件添加到桌面，"
+            + "不能直接加到负一屏。想放负一屏：先添加到桌面，再长按小组件拖到负一屏；"
+            + "或左滑到负一屏→右上角＋→搜索「安卓小部件」→记账本净资产", 12, FAINT, false));
+        c.addView(ghostBtn("添加小组件到桌面", v -> showWidgetGuide("")));
         return c;
+    }
+
+
+    int widgetCount() {
+        try {
+            android.appwidget.AppWidgetManager mgr =
+                android.appwidget.AppWidgetManager.getInstance(this);
+            return mgr.getAppWidgetIds(new ComponentName(this, JizhangWidget.class)).length;
+        } catch (Exception e) { return -1; }
+    }
+
+    // 添加小组件引导：说清只能加桌面、负一屏靠拖拽；不假装能直达负一屏
+    void showWidgetGuide(String prefix) {
+        String msg = prefix
+            + "安卓系统接口只能把小组件添加到桌面，不能直接添加到负一屏，这是系统限制。\n\n"
+            + "添加到桌面：点下面「添加小组件到桌面」，在系统弹窗里确认。\n\n"
+            + "放到负一屏（二选一）：\n"
+            + "1）先添加到桌面，再长按小组件，拖到最左边的负一屏松手；\n"
+            + "2）左滑到负一屏→右上角＋→搜索「安卓小部件」→记账本净资产。\n\n"
+            + "弹窗确认后没反应、桌面上没有：长按桌面空白处→小组件→记账本净资产，手动添加。";
+        styleDialog(new AlertDialog.Builder(this)
+            .setTitle("添加小组件")
+            .setMessage(msg)
+            .setPositiveButton("添加小组件到桌面", (d, w) -> requestPinWidget())
+            .setNegativeButton("知道了", null)
+            .show());
+    }
+
+    void requestPinWidget() {
+        if (pinWidgetInFlight
+                && System.currentTimeMillis() - pinWidgetRequestedAt < 4000) {
+            toast("正在添加小组件，请在弹窗里确认；没弹窗的话稍等几秒再点");
+            return;
+        }
+        pinWidgetInFlight = false; pinWidgetPaused = false;
+        toast("正在打开添加小组件弹窗…");
+        getWindow().getDecorView().post(() -> {
+            try {
+                android.appwidget.AppWidgetManager mgr =
+                    android.appwidget.AppWidgetManager.getInstance(this);
+                ComponentName cn = new ComponentName(this, JizhangWidget.class);
+                if (Build.VERSION.SDK_INT < 26
+                        || !mgr.isRequestPinAppWidgetSupported()) {
+                    showWidgetGuide("这台手机不支持一键添加。\n\n");
+                    return;
+                }
+                pinWidgetCountBefore = widgetCount();
+                pinWidgetInFlight = true; pinWidgetPaused = false;
+                pinWidgetRequestedAt = System.currentTimeMillis();
+                boolean ok = mgr.requestPinAppWidget(cn, null, null);
+                if (!ok) {
+                    pinWidgetInFlight = false; pinWidgetCountBefore = -1;
+                    showWidgetGuide("系统没接受一键添加。\n\n");
+                    return;
+                }
+                // 系统接受但可能没弹窗：4 秒内没进后台就清标记并出引导，可重试
+                lockHandler.postDelayed(() -> {
+                    if (pinWidgetInFlight && !pinWidgetPaused) {
+                        pinWidgetInFlight = false; pinWidgetCountBefore = -1;
+                        showWidgetGuide("系统没弹出添加窗口。\n\n");
+                    }
+                }, 4000);
+            } catch (Exception e) {
+                pinWidgetInFlight = false; pinWidgetCountBefore = -1;
+                showWidgetGuide("一键添加失败。\n\n");
+            }
+        });
     }
 
     // ---------- 账目 ----------
