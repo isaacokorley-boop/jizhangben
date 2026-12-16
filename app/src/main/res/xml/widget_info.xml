@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 小米澎湃OS 官方规范：手机小部件只支持 2x2 / 4x2 / 4x4 三种尺寸。
-     原 3x2（180dp）拖到负一屏提示「不支持该尺寸」，改标准 4x2：
-     minWidth=70*4-30=250dp，minHeight=70*2-30=110dp，targetCell 4x2。
-     minResize 锁住下限不小于 4x2，避免缩到负一屏不支持的尺寸。
-     不加 previewLayout/previewImage 等额外属性（2.3 结论：列表收录风险），
-     不加任何厂商标识。 -->
+<!-- 锁死小米澎湃负一屏支持的 4x2：targetCell 4x2、resizeMode=none 不可拉伸变形，
+     min/maxResize 与 4x2 一致（250x110dp = 70*格数-30），
+     避免桌面按内容高度分配成 4x3/4x4 后拖负一屏被拒。
+     不加 preview 等额外属性、不加厂商标识。 -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="250dp"
     android:minHeight="110dp"
     android:minResizeWidth="250dp"
     android:minResizeHeight="110dp"
+    android:maxResizeWidth="250dp"
+    android:maxResizeHeight="110dp"
     android:targetCellWidth="4"
     android:targetCellHeight="2"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_jizhang"
-    android:resizeMode="horizontal|vertical"
+    android:resizeMode="none"
     android:widgetCategory="home_screen"
     android:description="@string/widget_desc" />

@@ -14,18 +14,11 @@ import java.util.*;
  *  普通 View 会让桌面加载失败，布局里不要用。 */
 public class JizhangWidget extends AppWidgetProvider {
     static final String ACTION_REFRESH = "com.kk.jizhangben.WIDGET_REFRESH";
-    static final String ACTION_PINNED = "com.kk.jizhangben.WIDGET_PINNED";
 
     @Override public void onReceive(Context ctx, Intent intent) {
         try {
             String act = intent.getAction();
             // 手动刷新 + 小米负一屏/桌面曝光刷新（滑到该页时系统通知刷新）
-            if (ACTION_PINNED.equals(act)) {
-                refreshAll(ctx);
-                android.widget.Toast.makeText(ctx, "小组件已添加到桌面",
-                    android.widget.Toast.LENGTH_SHORT).show();
-                return;
-            }
             if (ACTION_REFRESH.equals(act)
                     || "miui.appwidget.action.APPWIDGET_UPDATE".equals(act)) {
                 refreshAll(ctx); return;
@@ -123,15 +116,7 @@ public class JizhangWidget extends AppWidgetProvider {
                 + (owed > balance ? " · 欠款大于余额" : ""));
             rv.setTextViewText(R.id.w_owed, ReminderReceiver.yuan(owed));
             rv.setTextViewText(R.id.w_exp, ReminderReceiver.yuan(monthExp));
-            // 大小适配：窄/矮时缩小净资产字号并隐藏下方两格，避免挤压裁切
-            int minW = options == null ? 0
-                : options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0);
-            int minH = options == null ? 0
-                : options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0);
-            float netSp = (minW > 0 && minW < 200) ? 22f : 30f;
-            rv.setTextViewTextSize(R.id.w_net, android.util.TypedValue.COMPLEX_UNIT_SP, netSp);
-            rv.setViewVisibility(R.id.w_stats,
-                (minH > 0 && minH < 130) ? android.view.View.GONE : android.view.View.VISIBLE);
+            // 尺寸锁死 4x2，布局已按 110dp 高度精简，不再按尺寸缩放/隐藏
             setClicks(ctx, rv);
             return rv;
         } catch (Exception e) {
