@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2x2 锁死尺寸：内容总高控制在 110dp 内，只放净资产+总欠款精简版。
+     RemoteViews 只支持 LinearLayout/TextView，不要用普通 View。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w2_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/widget_bg"
+    android:paddingLeft="12dp" android:paddingRight="12dp"
+    android:paddingTop="10dp" android:paddingBottom="10dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:text="记账本 · 净资产" android:textColor="#B3FFFFFF" android:textSize="11sp"
+            android:singleLine="true" android:ellipsize="end" />
+        <TextView android:id="@+id/w2_refresh" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:text="↻"
+            android:textColor="#D6E6F5" android:textSize="13sp"
+            android:paddingLeft="6dp" android:paddingRight="2dp" />
+    </LinearLayout>
+    <TextView android:id="@+id/w2_net" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="¥0.00"
+        android:textColor="#FFFFFF" android:textSize="20sp" android:textStyle="bold"
+        android:singleLine="true" android:ellipsize="end"
+        android:layout_marginTop="6dp" />
+    <LinearLayout android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="horizontal"
+        android:gravity="center_vertical" android:background="@drawable/widget_chip"
+        android:paddingLeft="8dp" android:paddingRight="8dp"
+        android:paddingTop="5dp" android:paddingBottom="5dp"
+        android:layout_marginTop="8dp">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="总欠款" android:textColor="#B3FFFFFF" android:textSize="11sp" />
+        <TextView android:id="@+id/w2_owed" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content"
+            android:text="¥0.00" android:gravity="right"
+            android:textColor="#FFD9A8" android:textSize="13sp" android:textStyle="bold"
+            android:singleLine="true" android:ellipsize="end" />
+    </LinearLayout>
+</LinearLayout>

@@ -1479,8 +1479,8 @@ public class MainActivity extends Activity {
                 render();
             }, bkH, bkM, true).show();
         }));
-        c.addView(tv("桌面小组件（4×2）：长按桌面空白处→小组件→记账本净资产；"
-            + "放负一屏：添加后长按小组件拖到负一屏，或负一屏右上角＋→搜索「安卓小部件」添加。", 12, FAINT, false));
+        c.addView(tv("桌面小组件有 4×2 和 2×2 两个：长按桌面空白处→小组件→记账本净资产 4x2 / 2x2；"
+            + "放负一屏优先用 2×2：添加后长按拖到负一屏，或负一屏右上角＋→搜索「安卓小部件」添加。", 12, FAINT, false));
         return c;
     }
 

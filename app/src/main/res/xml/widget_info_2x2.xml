@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 锁死小米澎湃支持的 2x2：targetCell 2x2、resizeMode=none 不可拉伸变形，
+     min/maxResize 与 2x2 一致（110x110dp = 70*格数-30）。
+     4x2 在 4x6 桌面布局下拖负一屏仍被拒时用这个变体。
+     不加 preview 等额外属性、不加厂商标识（miuiWidget 会被当未审核隐藏）。 -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="110dp"
+    android:maxResizeWidth="110dp"
+    android:maxResizeHeight="110dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_jizhang_2x2"
+    android:resizeMode="none"
+    android:widgetCategory="home_screen"
+    android:description="@string/widget_desc_2x2" />

@@ -19,7 +19,7 @@
 - 应用锁：4-6 位数字密码（备份页设置，哈希存储），打开/切后台超 10 分钟需解锁；可开启指纹/面容解锁（系统 BiometricPrompt，失败回退输密码）
 - 周期账单：房租/订阅等每月固定收支（账目页添加），到期自动记账或先弹窗确认，每月只记一次防重复，到期前有本地通知提醒
 - 账目照片：记账/编辑账目可附小票发票照片（压缩存 App 私有目录，点图看大图，列表标 📷）；照片文件不进 JSON 备份，换机后照片不在、账目不受影响
-- 小组件：蓝灰渐变圆角，净资产+总余额、总欠款/本月支出，尺寸锁死 4×2（不可拉伸，适配澎湃负一屏），点 ↻ 手动刷新、记账后自动刷新。添加：长按桌面空白处→小组件→记账本净资产；放负一屏：添加后长按拖到负一屏，或负一屏右上角＋→搜索「安卓小部件」添加
+- 小组件：蓝灰渐变圆角，两个变体尺寸都锁死不可拉伸（澎湃负一屏支持 2×2/4×2/4×4）：「记账本净资产 4x2」净资产+总余额、总欠款/本月支出；「记账本净资产 2x2」净资产+总欠款精简版（4×6 桌面布局下 4×2 拖负一屏被拒时用 2×2）。点 ↻ 手动刷新、记账后自动刷新。添加：长按桌面空白处→小组件→选 4x2 或 2x2；放负一屏：添加后长按拖到负一屏，或负一屏右上角＋→搜索「安卓小部件」添加
 - 自动备份：可选开启，文件名带备份时间（如「下载/记账本自动备份_2026-12-16_2300.json」，只保留最近 10 份；手动导出 JSON/CSV 同样带时间戳）
 
 ## 数据格式（与 Muse 空间「记账本」互通）
@@ -55,7 +55,7 @@ app/src/main/java/com/kk/jizhangben/MainActivity.java   # 主逻辑（UI+数据+
 app/src/main/java/com/kk/jizhangben/LedgerCore.java     # 记账核心算法（纯逻辑，金额整数分运算，可 JVM 测试）
 tests/                                                  # 核心算法单元测试（不进 APK，跑法见 LedgerCoreTest.java 头注释）
 app/src/main/java/com/kk/jizhangben/ReminderReceiver.java # 还款/话费本地通知
-app/src/main/java/com/kk/jizhangben/JizhangWidget.java    # 桌面小组件
+app/src/main/java/com/kk/jizhangben/JizhangWidget.java    # 桌面小组件 4x2（+JizhangWidget2x2.java 为 2x2 变体）
 build.sh                                               # 手工编译脚本
 keystore/                                              # 签名（勿公开）
 ```

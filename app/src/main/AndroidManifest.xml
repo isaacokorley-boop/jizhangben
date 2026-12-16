@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.kk.jizhangben"
-    android:versionCode="19"
-    android:versionName="2.8">
+    android:versionCode="20"
+    android:versionName="2.9">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <!-- 无需联网权限，数据全本地；通知仅用于还款/话费扣费本地提醒 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -32,12 +32,22 @@
              澎湃OS 会把带 miuiWidget 的当未审核小米小部件隐藏，桌面/负一屏都找不到 -->
         <receiver android:name=".JizhangWidget" android:exported="true"
             android:enabled="true"
-            android:label="记账本净资产">
+            android:label="记账本净资产 4x2">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider"
                 android:resource="@xml/widget_info" />
+        </receiver>
+        <!-- 2x2 变体：4x6 桌面布局下 4x2 拖负一屏被拒时用这个 -->
+        <receiver android:name=".JizhangWidget2x2" android:exported="true"
+            android:enabled="true"
+            android:label="记账本净资产 2x2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_2x2" />
         </receiver>
     </application>
 </manifest>
