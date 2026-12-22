@@ -2038,7 +2038,7 @@ public class MainActivity extends Activity {
                 c.addView(w);
             }
             long topSum = 0, freeSum = 0, dedSum = 0;
-            StringBuilder hist = new StringBuilder();
+            List<String> histLines = new ArrayList<>();
             for (int j = txs().length() - 1; j >= 0; j--) {
                 JSONObject t = txs().optJSONObject(j);
                 if (t.isNull("phone_id") || t.optLong("phone_id") != p.optLong("id")) continue;
@@ -2046,18 +2046,17 @@ public class MainActivity extends Activity {
                     topSum += t.optLong("amount_cents");
                     if (isFreeTopup(t)) {
                         freeSum += t.optLong("amount_cents");
-                        hist.append("免费活动充值 ").append(yuan(t.optLong("amount_cents")))
-                            .append("（活动赠送）　")
-                            .append(t.optString("occurred_at_beijing")).append("\n");
+                        histLines.add("免费活动充值 " + yuan(t.optLong("amount_cents"))
+                            + "（活动赠送）　" + t.optString("occurred_at_beijing"));
                     } else {
-                        hist.append("充值 ").append(yuan(t.optLong("amount_cents")))
-                            .append("（").append(accountName(t.optLong("account_id"))).append("）　")
-                            .append(t.optString("occurred_at_beijing")).append("\n");
+                        histLines.add("充值 " + yuan(t.optLong("amount_cents"))
+                            + "（" + accountName(t.optLong("account_id")) + "）　"
+                            + t.optString("occurred_at_beijing"));
                     }
                 } else if ("phone_deduction".equals(t.optString("kind"))) {
                     dedSum += t.optLong("amount_cents");
-                    hist.append("扣费 ").append(yuan(t.optLong("amount_cents")))
-                        .append("　").append(t.optString("occurred_at_beijing")).append("\n");
+                    histLines.add("扣费 " + yuan(t.optLong("amount_cents"))
+                        + "　" + t.optString("occurred_at_beijing"));
                 }
             }
             TextView sum = tv("累计充值 " + yuan(topSum)
@@ -2066,8 +2065,14 @@ public class MainActivity extends Activity {
                 12, MUTED, false);
             sum.setPadding(0, dp(12), 0, 0);
             c.addView(sum);
-            if (hist.length() > 0) {
-                TextView h = tv(hist.toString().trim(), 13, TEXT, false);
+            if (!histLines.isEmpty()) {
+                // 充值/扣费记录默认折叠只显最近3条，展开状态按手机号记住
+                boolean histOpen = groupOpen("phone_hist",
+                    String.valueOf(p.optLong("id")), false);
+                int show = histOpen ? histLines.size()
+                    : Math.min(3, histLines.size());
+                TextView h = tv(String.join("\n", histLines.subList(0, show)),
+                    13, TEXT, false);
                 h.setLineSpacing(dp(4), 1f);
                 h.setBackground(round(BG, 12, 0));
                 h.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -2075,6 +2080,18 @@ public class MainActivity extends Activity {
                 hlp.topMargin = dp(10);
                 h.setLayoutParams(hlp);
                 c.addView(h);
+                if (histLines.size() > 3) {
+                    Button hb = smallBtn(histOpen
+                            ? "收起 ▴"
+                            : "展开全部（共" + histLines.size() + "条） ▾",
+                        false, v -> toggleGroup("phone_hist",
+                            String.valueOf(p.optLong("id")), !histOpen));
+                    LinearLayout.LayoutParams hblp =
+                        new LinearLayout.LayoutParams(-1, dp(44));
+                    hblp.topMargin = dp(8);
+                    hb.setLayoutParams(hblp);
+                    c.addView(hb);
+                }
             }
             LinearLayout row = new LinearLayout(this);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
