@@ -11,7 +11,7 @@
 - 账目筛选：关键词搜索、类型筛选、按月查看，筛选汇总与支出分类统计（Top 5）
 - 提醒：首页提示 7 天内到期的信用账号还款日、3 天内话费扣费且余额不够；备份页提示上次导出时间
 - 还款：从余额账号还到信用账号
-- 转账：任意账号间互转（首页/账目页「转账」），选转出/转入账号（不能相同）、金额、手续费（每次手动填，默认 0；转出为花呗时突出提示）、时间、备注。转出扣金额+手续费（余额减余额、信用加欠款），转入加金额（余额加余额、信用减欠款，超额欠款为负=溢缴款）；本金不计收支，手续费计入支出（分类「手续费」，含本月支出/趋势/分类占比/预算）；账目列表显示转出→转入与手续费，可编辑可删除并正确回滚两边账号
+- 转账：任意账号间互转（首页/账目页「转账」），选转出/转入账号（不能相同）、金额、手续费（每次手动填，默认 0；转出为花呗时突出提示）、时间、备注。手续费从金额里扣：转出扣金额（余额减余额、信用加欠款，如花呗转500欠款加500），转入到账金额-手续费（余额加余额、信用减欠款，超额欠款为负=溢缴款），手续费须小于金额；本金不计收支，手续费计入支出（分类「手续费」，含本月支出/趋势/分类占比/预算）；账目列表显示转出→转入与手续费，可编辑可删除并正确回滚两边账号
 - 手机号：多个号码，话费余额、自定义月租、扣费日；充值选付款账号自动记支出，也可勾「免费活动充值」（运营商赠送，只加话费余额、不记支出、不扣账号，累计充值里单独标其中免费活动）；每月实际扣费单独记录，历史充值/扣费和累计可查，话费不够扣月租提醒；按余额/月租/扣费日推算预计下次充值日期（首页话费行和话费卡片显示「预计X月X日需充值（余额可撑约N个月）」，不足一个月红色醒目提醒，未设扣费日只显示可撑月数）
 - 备份：JSON 全量导出/导入（系统文件选择器）、CSV 账目导出
 - 分组折叠与排序：账号按类型、手机号按运营商分组折叠（首页话费也折叠）；账号按净值从大到小（余额多的靠前、信用欠得少的靠前，组间按净值合计），手机号按话费从大到小
@@ -28,7 +28,7 @@
 - `format`: `ji-zhang-ben-backup`，`format_version`: 1
 - `accounts[]`：id / name / kind(balance|credit) / subtype / balance_cents / owed_cents / credit_limit_cents / statement_day / repayment_day / archived（金额 *_cents 单位分，*_yuan 单位元，以 cents 为准）
 - `phones[]`：id / number / label / carrier / balance_cents / monthly_fee_cents / billing_day
-- `transactions[]`：id / kind(expense|income|repayment|phone_deduction|transfer) / account_id / to_account_id / phone_id / amount_cents / category / note / occurred_at(ISO UTC) / occurred_at_beijing；可选 `free_topup:true`=免费活动充值（只加话费余额、不记支出、account_id=0）；可选 `attachment`=照片文件名（照片文件在 App 私有目录、不进备份）；可选 `recurring_id`/`recurring_ym`=周期账单生成的账目；`kind=transfer` 为账号间转账（account_id 转出、to_account_id 转入、amount_cents 转账金额），可选 `fee_cents`/`fee_yuan`=手续费（转出额外扣、本金不计收支、手续费计支出）。旧备份无这些字段不受影响，format_version 仍为 1；CSV 增加「手续费(元)」列
+- `transactions[]`：id / kind(expense|income|repayment|phone_deduction|transfer) / account_id / to_account_id / phone_id / amount_cents / category / note / occurred_at(ISO UTC) / occurred_at_beijing；可选 `free_topup:true`=免费活动充值（只加话费余额、不记支出、account_id=0）；可选 `attachment`=照片文件名（照片文件在 App 私有目录、不进备份）；可选 `recurring_id`/`recurring_ym`=周期账单生成的账目；`kind=transfer` 为账号间转账（account_id 转出、to_account_id 转入、amount_cents 转账金额），可选 `fee_cents`/`fee_yuan`=手续费（从金额里扣、到账=金额-手续费、本金不计收支、手续费计支出）；顶层 `transfer_fee_rule=2` 为新口径标记，旧备份无此字段导入/升级时自动校正旧转账余额。旧备份无这些字段不受影响，format_version 仍为 1；CSV 增加「手续费(元)」列
 - `recurring_bills[]`（可选）：周期账单规则 id / name / kind / account_id / amount_cents / day_of_month / category / auto（true 到期自动记账，false 到期弹窗确认）/ enabled / last_posted_ym（上次已记月份，防重复）；旧备份无此字段按无周期账单处理
 - 账号与话费余额是当前值，导入直接采用，不用账目重算
 - App 内部存储文件就是同一结构（files/jizhangben.json）

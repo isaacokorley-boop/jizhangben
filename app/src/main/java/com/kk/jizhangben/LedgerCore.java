@@ -188,9 +188,10 @@ final class LedgerCore {
      *          free_topup 只加话费，不动账号。
      * income:  余额账号加余额 / 信用账号减欠款。
      * repayment: 余额账号扣余额，信用账号减欠款（净资产不变）。
-     * transfer: 账号间转账。转出扣（金额+手续费 fee_cents）：余额类减余额、信用类加欠款；
-     *          转入加金额：余额类加余额、信用类减欠款（超额欠款为负=溢缴款，与超额还款一致，
-     *          不拦截以保证编辑/删除严格互逆）。净资产只减少手续费。
+     * transfer: 账号间转账。手续费从转账金额里扣：转出扣金额（余额类减余额、信用类加欠款，
+     *          如花呗转 500 欠款加 500），转入到账（金额-手续费 fee_cents）（余额类加余额、
+     *          信用类减欠款，超额欠款为负=溢缴款，与超额还款一致，不拦截以保证编辑/删除
+     *          严格互逆）。净资产只减少手续费。手续费须小于金额（界面拦截、导入清洗）。
      * phone_deduction: 只扣话费余额（充值时已记支出，不重复记）。
      * 账号/号码已删除时对应一侧跳过，不影响其他账号。
      */
@@ -224,16 +225,16 @@ final class LedgerCore {
                 if (to != null) to.put("owed_cents", to.optLong("owed_cents") - amt);
                 break;
             case "transfer": {
-                long out = amt + t.optLong("fee_cents") * sign;
+                long arrived = amt - t.optLong("fee_cents") * sign; // 到账=金额-手续费
                 if (acc != null) {
                     if ("credit".equals(acc.optString("kind")))
-                        acc.put("owed_cents", acc.optLong("owed_cents") + out);
-                    else acc.put("balance_cents", acc.optLong("balance_cents") - out);
+                        acc.put("owed_cents", acc.optLong("owed_cents") + amt);
+                    else acc.put("balance_cents", acc.optLong("balance_cents") - amt);
                 }
                 if (to != null) {
                     if ("credit".equals(to.optString("kind")))
-                        to.put("owed_cents", to.optLong("owed_cents") - amt);
-                    else to.put("balance_cents", to.optLong("balance_cents") + amt);
+                        to.put("owed_cents", to.optLong("owed_cents") - arrived);
+                    else to.put("balance_cents", to.optLong("balance_cents") + arrived);
                 }
                 break;
             }
@@ -340,11 +341,49 @@ final class LedgerCore {
         return false;
     }
 
+    /**
+     * 3.3 旧口径迁移（一次性）：旧规则转出扣金额+手续费、转入加全额；
+     * 新规则转出扣金额、转入到账金额-手续费。差额：转出侧退回手续费
+     * （余额加/欠款减），转入侧扣手续费（余额减/欠款加），净资产不变。
+     * data.transfer_fee_rule>=2 时已迁移，返回调整的转账笔数。
+     */
+    static int migrateTransferFeeRule(JSONObject data) {
+        try {
+            if (data == null || data.optInt("transfer_fee_rule") >= 2) return 0;
+            JSONArray accs = data.optJSONArray("accounts");
+            JSONArray txs = data.optJSONArray("transactions");
+            int n = 0;
+            if (accs != null && txs != null) for (int i = 0; i < txs.length(); i++) {
+                JSONObject t = txs.optJSONObject(i);
+                if (t == null || !"transfer".equals(t.optString("kind"))) continue;
+                long fee = t.optLong("fee_cents");
+                if (fee <= 0) continue;
+                JSONObject from = findById(accs, t.optLong("account_id"));
+                JSONObject to = t.isNull("to_account_id") ? null
+                    : findById(accs, t.optLong("to_account_id"));
+                if (from != null) {
+                    if ("credit".equals(from.optString("kind")))
+                        from.put("owed_cents", from.optLong("owed_cents") - fee);
+                    else from.put("balance_cents", from.optLong("balance_cents") + fee);
+                }
+                if (to != null) {
+                    if ("credit".equals(to.optString("kind")))
+                        to.put("owed_cents", to.optLong("owed_cents") + fee);
+                    else to.put("balance_cents", to.optLong("balance_cents") - fee);
+                }
+                n++;
+            }
+            data.put("transfer_fee_rule", 2);
+            return n;
+        } catch (Exception e) { return 0; }
+    }
+
     // ---------- 备份导出/导入 ----------
     static JSONObject buildExport(JSONObject data, long nowMs) throws Exception {
         JSONObject o = new JSONObject();
         o.put("format", "ji-zhang-ben-backup");
         o.put("format_version", 1);
+        o.put("transfer_fee_rule", Math.max(2, data.optInt("transfer_fee_rule")));
         o.put("app_name", "记账本");
         o.put("currency", "CNY");
         o.put("exported_at", isoUtc(nowMs));
@@ -375,7 +414,7 @@ final class LedgerCore {
             "金额字段 *_cents 单位是分（整数），*_yuan 单位是元；以 cents 为准。",
             "accounts.kind：balance=余额账号；credit=信用账号（owed_cents 已欠，credit_limit_cents 额度，statement_day 账单日，repayment_day 还款日）。",
             "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费 / transfer 账号间转账。",
-            "transactions.transfer：account_id=转出账号、to_account_id=转入账号、amount_cents=转账金额；fee_cents（可选）=手续费，转出账号额外扣手续费（余额类减余额、信用类加欠款，如花呗转出），转入账号只加转账金额（信用类减欠款，超额欠款为负表示溢缴款）。转账本金不计收支，手续费计入支出；旧备份无此 kind/字段不受影响。",
+            "transactions.transfer：account_id=转出账号、to_account_id=转入账号、amount_cents=转账金额；fee_cents（可选）=手续费，从转账金额里扣：转出账号扣转账金额（余额类减余额、信用类加欠款，如花呗转500欠款加500），转入账号到账金额减手续费（信用类减欠款，超额欠款为负表示溢缴款）；手续费须小于金额。transfer_fee_rule=2 表示已按此口径记账，旧备份无此字段导入时自动校正余额。转账本金不计收支，手续费计入支出；旧备份无此 kind/字段不受影响。",
             "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
             "phones.carrier（可选）：运营商（移动/联通/电信/广电/其他）；旧备份无此字段时按手机号段自动识别。",
             "recurring_bills（可选）：周期账单规则（name/kind/account_id/amount_cents/day_of_month/category/auto=到期自动记账/enabled/last_posted_ym=上次已记月份防重复）；旧备份无此字段按无周期账单处理。",
@@ -420,12 +459,20 @@ final class LedgerCore {
                     t.put("amount_yuan", -amt / 100.0);
                 }
                 if (t.optLong("fee_cents") < 0) t.put("fee_cents", 0);
+                long amtAbs = Math.abs(t.optLong("amount_cents"));
+                if ("transfer".equals(t.optString("kind")) && amtAbs > 0
+                        && t.optLong("fee_cents") >= amtAbs) {
+                    t.put("fee_cents", amtAbs - 1); // 手续费须小于金额，到账至少1分
+                    t.put("fee_yuan", (amtAbs - 1) / 100.0);
+                }
             }
             JSONArray rec = o.optJSONArray("recurring_bills");
             nd.put("accounts", accs);
             nd.put("phones", phs);
             nd.put("transactions", txs);
             nd.put("recurring_bills", rec == null ? new JSONArray() : cleanArray(rec));
+            if (o.optInt("transfer_fee_rule") >= 2) nd.put("transfer_fee_rule", 2);
+            else migrateTransferFeeRule(nd); // 旧口径备份导入时校正余额并打标记
             return nd;
         } catch (Exception e) { return null; }
     }

@@ -349,24 +349,24 @@ public class LedgerCoreTest {
         eq("转账余额转出扣款", 70000, wx2.optLong("balance_cents"));
         eq("转账余额转入加款", 80000, bank.optLong("balance_cents"));
         eq("转账无手续费净资产不变", net0, LedgerCore.netAssets(accs2));
-        // 花呗→余额 带手续费 6 元：欠款加 506，余额加 500，净资产减手续费
+        // 花呗→余额 带手续费 6 元：欠款加 500，到账 494，净资产减手续费
         JSONObject tr2 = tx("transfer", 3, 1L, null, 50000);
         tr2.put("fee_cents", 600);
         LedgerCore.applyTx(accs2, noPhones, tr2, 1);
-        eq("花呗转出欠款加金额加手续费", 20000 + 50600, hb2.optLong("owed_cents"));
-        eq("花呗转入余额只加金额", 70000 + 50000, wx2.optLong("balance_cents"));
+        eq("花呗转出欠款只加金额", 20000 + 50000, hb2.optLong("owed_cents"));
+        eq("花呗转入到账金额减手续费", 70000 + 49400, wx2.optLong("balance_cents"));
         eq("转账净资产只减手续费", net0 - 600, LedgerCore.netAssets(accs2));
         // 余额→信用（相当于还款）带手续费
         JSONObject tr3 = tx("transfer", 2, 4L, null, 10000);
         tr3.put("fee_cents", 100);
         LedgerCore.applyTx(accs2, noPhones, tr3, 1);
-        eq("余额转信用扣金额加手续费", 80000 - 10100, bank.optLong("balance_cents"));
-        eq("余额转信用减欠款", 20000, card.optLong("owed_cents"));
+        eq("余额转信用只扣金额", 80000 - 10000, bank.optLong("balance_cents"));
+        eq("余额转信用减欠款到账额", 30000 - 9900, card.optLong("owed_cents"));
         // 信用→信用 超额转入欠款为负（溢缴款，不拦截）
         JSONObject tr4 = tx("transfer", 3, 4L, null, 25000);
         LedgerCore.applyTx(accs2, noPhones, tr4, 1);
-        eq("信用转信用转出加欠款", 70600 + 25000, hb2.optLong("owed_cents"));
-        eq("信用转入超额欠款为负", -5000, card.optLong("owed_cents"));
+        eq("信用转信用转出加欠款", 70000 + 25000, hb2.optLong("owed_cents"));
+        eq("信用转入超额欠款为负", 20100 - 25000, card.optLong("owed_cents"));
         // 删除回滚：逐笔撤销恢复初始
         LedgerCore.applyTx(accs2, noPhones, tr4, -1);
         LedgerCore.applyTx(accs2, noPhones, tr3, -1);
@@ -377,7 +377,7 @@ public class LedgerCoreTest {
         eq("转账删除回滚欠款1", 20000, hb2.optLong("owed_cents"));
         eq("转账删除回滚欠款2", 30000, card.optLong("owed_cents"));
         // 编辑回滚：旧转账撤销后改金额/手续费/方向再应用
-        LedgerCore.applyTx(accs2, noPhones, tr2, 1); // 花呗→微信 500+6
+        LedgerCore.applyTx(accs2, noPhones, tr2, 1); // 花呗→微信 500 手续费6到账494
         LedgerCore.applyTx(accs2, noPhones, tr2, -1);
         tr2.put("account_id", 1); tr2.put("to_account_id", 3);
         tr2.put("amount_cents", 20000); tr2.put("fee_cents", 0);
@@ -390,7 +390,7 @@ public class LedgerCoreTest {
         JSONObject tr5 = tx("transfer", 99, 1L, null, 10000);
         tr5.put("fee_cents", 50);
         LedgerCore.applyTx(accs2, noPhones, tr5, 1);
-        eq("转账转出已删转入照常", 110000, wx2.optLong("balance_cents"));
+        eq("转账转出已删转入到账扣手续费", 100000 + 9950, wx2.optLong("balance_cents"));
         LedgerCore.applyTx(accs2, noPhones, tr5, -1);
         eq("转账已删侧撤销恢复", 100000, wx2.optLong("balance_cents"));
         // 统计：本金不计收支，手续费计支出（monthSums + trend6）
@@ -433,6 +433,53 @@ public class LedgerCoreTest {
             + "\"transactions\":[{\"id\":1,\"kind\":\"transfer\",\"account_id\":1,"
             + "\"to_account_id\":2,\"amount_cents\":1000,\"fee_cents\":-50}]}");
         eq("脏备份负手续费归零", 0, LedgerCore.sanitizeBackup(dirtyFee)
+            .optJSONArray("transactions").optJSONObject(0).optLong("fee_cents"));
+
+
+        // ===== 3.4 手续费从金额里扣：迁移与校验 =====
+        // 旧口径数据迁移：花呗转500手续费5，旧记欠款+505/到账500，迁移后欠款+500/到账495
+        JSONObject migHb = acc(1, "credit", 0, 50500);
+        JSONObject migWx = acc(2, "balance", 50000, 0);
+        JSONObject migTx = tx("transfer", 1, 2L, null, 50000);
+        migTx.put("fee_cents", 500);
+        JSONObject migData = new JSONObject();
+        migData.put("accounts", new JSONArray().put(migHb).put(migWx));
+        migData.put("phones", new JSONArray());
+        migData.put("transactions", new JSONArray().put(migTx));
+        long migNet = LedgerCore.netAssets(migData.optJSONArray("accounts"));
+        eq("迁移调整笔数", 1, LedgerCore.migrateTransferFeeRule(migData));
+        eq("迁移后花呗欠款只加金额", 50000, migHb.optLong("owed_cents"));
+        eq("迁移后到账四百九十五", 49500, migWx.optLong("balance_cents"));
+        eq("迁移净资产不变", migNet,
+            LedgerCore.netAssets(migData.optJSONArray("accounts")));
+        eq("迁移只跑一次", 0, LedgerCore.migrateTransferFeeRule(migData));
+        eq("迁移后余额不再变", 49500, migWx.optLong("balance_cents"));
+        // 旧备份（无 transfer_fee_rule）导入自动迁移；新备份往返不重复迁移
+        JSONObject migOldBk = new JSONObject();
+        migOldBk.put("format", "ji-zhang-ben-backup"); migOldBk.put("format_version", 1);
+        migOldBk.put("accounts", new JSONArray()
+            .put(acc(1, "credit", 0, 50500)).put(acc(2, "balance", 50000, 0)));
+        migOldBk.put("phones", new JSONArray());
+        JSONObject migOldTx = tx("transfer", 1, 2L, null, 50000);
+        migOldTx.put("fee_cents", 500);
+        migOldBk.put("transactions", new JSONArray().put(migOldTx));
+        JSONObject impOld = LedgerCore.sanitizeBackup(migOldBk);
+        eq("旧备份导入迁移欠款", 50000,
+            impOld.optJSONArray("accounts").optJSONObject(0).optLong("owed_cents"));
+        eq("旧备份导入迁移到账", 49500,
+            impOld.optJSONArray("accounts").optJSONObject(1).optLong("balance_cents"));
+        JSONObject expNew = LedgerCore.buildExport(impOld, now26);
+        eq("导出带新口径标记", 2, expNew.optInt("transfer_fee_rule"));
+        JSONObject impNew = LedgerCore.sanitizeBackup(expNew);
+        eq("新备份导入不重复迁移", 49500,
+            impNew.optJSONArray("accounts").optJSONObject(1).optLong("balance_cents"));
+        // 手续费>=金额的脏备份清洗：手续费压到金额-1分，到账至少1分
+        JSONObject dirtyBigFee = new JSONObject(
+            "{\"format\":\"ji-zhang-ben-backup\",\"transfer_fee_rule\":2,"
+            + "\"accounts\":[],\"phones\":[],"
+            + "\"transactions\":[{\"id\":1,\"kind\":\"transfer\",\"account_id\":1,"
+            + "\"to_account_id\":2,\"amount_cents\":1000,\"fee_cents\":1000}]}");
+        eq("手续费等于金额清洗", 999, LedgerCore.sanitizeBackup(dirtyBigFee)
             .optJSONArray("transactions").optJSONObject(0).optLong("fee_cents"));
 
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");

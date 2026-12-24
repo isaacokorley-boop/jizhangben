@@ -685,6 +685,7 @@ public class MainActivity extends Activity {
                 data = new JSONObject(s);
                 if (accounts() == null || phones() == null || txs() == null) throw new Exception();
                 recurring(); // 旧数据无周期账单字段时补空数组
+                if (LedgerCore.migrateTransferFeeRule(data) > 0) save();
                 return;
             } catch (Exception e) { /* 试下一个 */ }
         }
@@ -694,6 +695,7 @@ public class MainActivity extends Activity {
             data.put("phones", new JSONArray());
             data.put("transactions", new JSONArray());
             data.put("recurring_bills", new JSONArray());
+            data.put("transfer_fee_rule", 2);
         } catch (Exception e) {}
     }
     void save() {
@@ -832,7 +834,7 @@ public class MainActivity extends Activity {
             save(); render();
         } catch (Exception e) { toast("记账失败"); }
     }
-    /** 账号间转账：转出扣金额+手续费，转入加金额；本金不计收支，手续费计支出。 */
+    /** 账号间转账：转出扣金额，转入到账金额-手续费；本金不计收支，手续费计支出。 */
     void addTransfer(long fromId, long toId, long cents, long feeCents,
                      String note, long occurredMs) {
         try {
@@ -1728,7 +1730,8 @@ public class MainActivity extends Activity {
                 case "transfer":
                     label = "转账 " + accountName(t.optLong("account_id")) + " → "
                         + accountName(t.optLong("to_account_id"));
-                    amt = yuan(t.optLong("amount_cents")); color = PRIMARY;
+                    amt = yuan(t.optLong("amount_cents")
+                        - Math.max(0, t.optLong("fee_cents"))); color = PRIMARY;
                     glyph = "⇄"; glyphBg = CHIP; break;
                 case "phone_deduction":
                     label = "话费扣费 · " + phoneLabel(t.optLong("phone_id"));
@@ -1751,7 +1754,10 @@ public class MainActivity extends Activity {
             if (sub.isEmpty()) sub = LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis());
             if (!t.optString("category").isEmpty()) sub += "　" + t.optString("category");
             if ("transfer".equals(kind) && t.optLong("fee_cents") > 0)
-                sub += "　手续费 " + yuan(t.optLong("fee_cents"));
+                sub += "　转出 " + yuan(t.optLong("amount_cents"))
+                    + "　手续费 " + yuan(t.optLong("fee_cents"))
+                    + "　到账 " + yuan(t.optLong("amount_cents")
+                        - t.optLong("fee_cents"));
             if (!t.optString("note").isEmpty()) sub += "　" + t.optString("note");
             if (!t.optString("attachment").isEmpty()) sub += "　📷有照片";
             if (!first) c.addView(divider());
@@ -2424,8 +2430,8 @@ public class MainActivity extends Activity {
             accSp = spinner(namesWithArchived(accs), selIndex(accs, t.optLong("account_id")));
             toSp = spinner(namesWithArchived(accs),
                 selIndex(accs, t.isNull("to_account_id") ? -1 : t.optLong("to_account_id")));
-            box.addView(fieldLabel("转出账号（扣金额+手续费）")); box.addView(accSp);
-            box.addView(fieldLabel("转入账号（加金额）")); box.addView(toSp);
+            box.addView(fieldLabel("转出账号（扣转账金额）")); box.addView(accSp);
+            box.addView(fieldLabel("转入账号（到账金额-手续费）")); box.addView(toSp);
         } else if ("repayment".equals(kind)) {
             title = "编辑还款";
             accSp = spinner(namesWithArchived(fromAccs), selIndex(fromAccs, t.optLong("account_id")));
@@ -2466,7 +2472,7 @@ public class MainActivity extends Activity {
         if ("transfer".equals(kind)) {
             feeInput = input("手续费（元）",
                 LedgerCore.plainYuan(Math.max(0, t.optLong("fee_cents"))), true);
-            TextView fl = fieldLabel("手续费（元，手动填，花呗转出注意填）");
+            TextView fl = fieldLabel("手续费（元，从金额里扣，手动填）");
             box.addView(fl); box.addView(feeInput);
         }
         box.addView(fieldLabel("分类")); box.addView(cat);
@@ -2510,6 +2516,9 @@ public class MainActivity extends Activity {
                     feeCents = feeText.isEmpty() ? 0 : parseCents(feeText);
                     if (feeCents == Long.MIN_VALUE || feeCents < 0) {
                         toast("手续费不对，未保存"); return;
+                    }
+                    if (feeCents >= cents) {
+                        toast("手续费必须小于转账金额，未保存"); return;
                     }
                     if (accs.size() < 2) { toast("账号已被删除，未保存"); return; }
                     if (accs.get(fAcc.getSelectedItemPosition()).optLong("id")
@@ -2822,22 +2831,22 @@ public class MainActivity extends Activity {
         Spinner fromSp = spinner(names(accs), 0);
         Spinner toSp = spinner(names(accs), 1);
         EditText amt = input("转账金额（元）", "", true);
-        TextView feeLabel = fieldLabel("手续费（元，手动填，没有填 0）");
+        TextView feeLabel = fieldLabel("手续费（元，从金额里扣，没有填 0）");
         EditText fee = input("手续费（元）", "", true);
         EditText note = input("备注", "", false);
-        box.addView(fieldLabel("转出账号（扣金额+手续费）")); box.addView(fromSp);
-        box.addView(fieldLabel("转入账号（加金额）")); box.addView(toSp);
+        box.addView(fieldLabel("转出账号（扣转账金额）")); box.addView(fromSp);
+        box.addView(fieldLabel("转入账号（到账金额-手续费）")); box.addView(toSp);
         box.addView(fieldLabel("转账金额（元）")); box.addView(amt);
         box.addView(feeLabel); box.addView(fee);
         box.addView(fieldLabel("备注")); box.addView(note);
         Runnable refreshFee = () -> {
             JSONObject from = accs.get(fromSp.getSelectedItemPosition());
             if (isHuabei(from)) {
-                feeLabel.setText("⚠ 手续费（元，花呗转出会扣，手动填实际金额）");
+                feeLabel.setText("⚠ 手续费（元，花呗转出从金额里扣，手动填）");
                 feeLabel.setTextColor(AMBER);
                 fee.setHint("花呗手续费（元）");
             } else {
-                feeLabel.setText("手续费（元，手动填，没有填 0）");
+                feeLabel.setText("手续费（元，从金额里扣，没有填 0）");
                 feeLabel.setTextColor(MUTED);
                 fee.setHint("手续费（元）");
             }
@@ -2859,6 +2868,9 @@ public class MainActivity extends Activity {
                 long feeCents = feeText.isEmpty() ? 0 : parseCents(feeText);
                 if (feeCents == Long.MIN_VALUE || feeCents < 0) {
                     toast("手续费不对"); return;
+                }
+                if (feeCents >= cents) {
+                    toast("手续费必须小于转账金额"); return;
                 }
                 long fromId = accs.get(fromSp.getSelectedItemPosition()).optLong("id");
                 long toId = accs.get(toSp.getSelectedItemPosition()).optLong("id");
