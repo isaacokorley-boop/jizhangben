@@ -68,6 +68,38 @@ final class LedgerCore {
     }
     static String isoUtc(long ms) { return ISO_UTC.get().format(new Date(ms)); }
     static String beijing(long ms) { return BJ_TEXT.get().format(new Date(ms)); }
+    /** 列表显示时间：同年「12月24日 10:00」，跨年带年份「2025年12月24日 10:00」（补记旧账不混淆）。 */
+    static String beijingSmart(long ms, long nowMs) {
+        if (ms <= 0) return "";
+        Calendar c = Calendar.getInstance(BJ); c.setTimeInMillis(ms);
+        Calendar n = Calendar.getInstance(BJ); n.setTimeInMillis(nowMs);
+        String base = beijing(ms);
+        return c.get(Calendar.YEAR) == n.get(Calendar.YEAR)
+            ? base : c.get(Calendar.YEAR) + "年" + base;
+    }
+    /** 选择器回填/解析用「yyyy-MM-dd HH:mm」（北京时间）；非法返回 -1。 */
+    static String dateTimeText(long ms) {
+        return fmt("yyyy-MM-dd HH:mm", BJ).format(new Date(ms));
+    }
+    static long parseDateTimeText(String s) {
+        if (s == null) return -1;
+        try { return fmt("yyyy-MM-dd HH:mm", BJ).parse(s.trim()).getTime(); }
+        catch (Exception e) { return -1; }
+    }
+    /** 账目按发生时间倒序（新在前），同时间按 id 倒序；补记旧账排到对应位置。 */
+    static List<JSONObject> sortTxsDesc(JSONArray txs) {
+        List<JSONObject> r = new ArrayList<>();
+        if (txs != null) for (int i = 0; i < txs.length(); i++) {
+            JSONObject t = txs.optJSONObject(i);
+            if (t != null) r.add(t);
+        }
+        r.sort((x, y) -> {
+            int d = Long.compare(parseIso(y.optString("occurred_at")),
+                parseIso(x.optString("occurred_at")));
+            return d != 0 ? d : Long.compare(y.optLong("id"), x.optLong("id"));
+        });
+        return r;
+    }
     static String backupStamp(long ms) { return STAMP.get().format(new Date(ms)); }
     static long parseIso(String s) {
         if (s == null || s.isEmpty()) return 0;
@@ -324,6 +356,7 @@ final class LedgerCore {
             "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
             "phones.carrier（可选）：运营商（移动/联通/电信/广电/其他）；旧备份无此字段时按手机号段自动识别。",
             "recurring_bills（可选）：周期账单规则（name/kind/account_id/amount_cents/day_of_month/category/auto=到期自动记账/enabled/last_posted_ym=上次已记月份防重复）；旧备份无此字段按无周期账单处理。",
+            "transactions.occurred_at：账目发生时间（ISO UTC），记账时可自选日期时分、默认当前时间；occurred_at_beijing 为北京时间显示文本。旧备份同字段直接兼容。",
             "transactions.attachment（可选）：账目照片文件名，照片文件存在 App 私有目录、不进 JSON 备份；换机导入后照片不在，账目本身不受影响。",
             "账号和手机号的余额/欠款是导出时的当前值，导入时直接采用。")));
         return o;
@@ -356,6 +389,9 @@ final class LedgerCore {
             for (int i = 0; i < txs.length(); i++) {
                 JSONObject t = txs.optJSONObject(i);
                 long amt = t.optLong("amount_cents");
+                long occMs = parseIso(t.optString("occurred_at"));
+                if (occMs > 0) t.put("occurred_at_beijing",
+                    beijingSmart(occMs, System.currentTimeMillis()));
                 if (amt < 0) {
                     t.put("amount_cents", -amt);
                     t.put("amount_yuan", -amt / 100.0);

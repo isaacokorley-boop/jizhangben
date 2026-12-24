@@ -296,6 +296,45 @@ public class LedgerCoreTest {
         long[] f7 = LedgerCore.phoneForecast(2999, 3000, 1, t1216); // 差1分不够
         eq("话费差1分月数0", 0, f7[0]);
 
+
+        // ===== 记账自选时间（3.2）=====
+        long sel = LedgerCore.parseDateTimeText("2025-01-02 03:04");
+        eqs("自选时间回填文本", "2025-01-02 03:04", LedgerCore.dateTimeText(sel));
+        eq("自选时间北京时间转UTC", LedgerCore.parseIso("2025-01-01T19:04:00.000Z"), sel);
+        eq("自选时间非法返回-1", -1, LedgerCore.parseDateTimeText("2025-13-40 25:99"));
+        eq("自选时间空返回-1", -1, LedgerCore.parseDateTimeText(""));
+        long now26 = LedgerCore.parseIso("2026-12-24T02:00:00.000Z"); // 北京12-24 10:00
+        eqs("同年显示不带年", "12月24日 10:00", LedgerCore.beijingSmart(now26, now26));
+        eqs("跨年显示带年", "2025年1月2日 03:04", LedgerCore.beijingSmart(sel, now26));
+        eqs("坏时间显示空", "", LedgerCore.beijingSmart(0, now26));
+        // 补记旧账排序：按发生时间倒序，同时间 id 大在前
+        JSONArray sortArr = new JSONArray();
+        String[] occ = {"2026-12-20T02:00:00.000Z","2025-01-01T19:04:00.000Z",
+            "2026-12-24T02:00:00.000Z","2026-12-24T02:00:00.000Z"};
+        for (int i = 0; i < occ.length; i++) {
+            JSONObject t = tx("expense", 1, null, null, 100);
+            t.put("id", i + 1); t.put("occurred_at", occ[i]); sortArr.put(t);
+        }
+        java.util.List<JSONObject> sorted = LedgerCore.sortTxsDesc(sortArr);
+        eq("排序最新在前", 4, sorted.get(0).optLong("id"));
+        eq("排序同时间id次之", 3, sorted.get(1).optLong("id"));
+        eq("排序中间", 1, sorted.get(2).optLong("id"));
+        eq("排序补记旧账最后", 2, sorted.get(3).optLong("id"));
+        // 旧备份导入：occurred_at 保留、显示文本刷新为带年
+        JSONObject oldBk = new JSONObject();
+        oldBk.put("format", "ji-zhang-ben-backup"); oldBk.put("format_version", 1);
+        oldBk.put("accounts", new JSONArray()); oldBk.put("phones", new JSONArray());
+        JSONObject oldTx = tx("expense", 1, null, null, 500);
+        oldTx.put("occurred_at", "2025-01-01T19:04:00.000Z");
+        oldTx.put("occurred_at_beijing", "1月2日 03:04");
+        oldBk.put("transactions", new JSONArray().put(oldTx));
+        JSONObject cleaned = LedgerCore.sanitizeBackup(oldBk);
+        ok("旧备份可导入", cleaned != null);
+        eqs("旧备份时间保留", "2025-01-01T19:04:00.000Z",
+            cleaned.optJSONArray("transactions").optJSONObject(0).optString("occurred_at"));
+        ok("旧备份显示带年", cleaned.optJSONArray("transactions").optJSONObject(0)
+            .optString("occurred_at_beijing").startsWith("2025年"));
+
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) System.exit(1);
     }

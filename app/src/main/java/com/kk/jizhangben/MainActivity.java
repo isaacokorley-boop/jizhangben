@@ -805,6 +805,11 @@ public class MainActivity extends Activity {
     }
     void addTx(String kind, long accId, Long toId, Long phoneId, long cents,
                String category, String note, boolean freeTopup) {
+        addTx(kind, accId, toId, phoneId, cents, category, note, freeTopup,
+            System.currentTimeMillis());
+    }
+    void addTx(String kind, long accId, Long toId, Long phoneId, long cents,
+               String category, String note, boolean freeTopup, long occurredMs) {
         try {
             JSONObject t = new JSONObject();
             t.put("id", nextId(txs()));
@@ -817,9 +822,10 @@ public class MainActivity extends Activity {
             t.put("category", category);
             t.put("note", note);
             if (freeTopup) t.put("free_topup", true);
-            long now = System.currentTimeMillis();
+            long now = occurredMs > 0 ? occurredMs : System.currentTimeMillis();
             t.put("occurred_at", isoUtc(now));
-            t.put("occurred_at_beijing", beijing(now));
+            t.put("occurred_at_beijing",
+                LedgerCore.beijingSmart(now, System.currentTimeMillis()));
             applyTx(t, 1);
             try { txs().put(t); }
             catch (Exception e) { applyTx(t, -1); throw e; }
@@ -1656,8 +1662,7 @@ public class MainActivity extends Activity {
         if (fCount == 0) c.addView(emptyState("☰", txs().length() == 0
             ? "还没有账目\n点右下角 ＋ 记第一笔" : "没有符合筛选的账目"));
         boolean first = true;
-        for (int i = txs().length() - 1; i >= 0; i--) {
-            JSONObject t = txs().optJSONObject(i);
+        for (JSONObject t : LedgerCore.sortTxsDesc(txs())) {
             if (!txMatches(t)) continue;
             String kind = t.optString("kind");
             String label, amt, glyph; int color, glyphBg;
@@ -1687,7 +1692,9 @@ public class MainActivity extends Activity {
                         glyph = "－"; glyphBg = 0xFFE4F3EC;
                     }
             }
-            String sub = t.optString("occurred_at_beijing");
+            String sub = LedgerCore.beijingSmart(
+                parseIso(t.optString("occurred_at")), System.currentTimeMillis());
+            if (sub.isEmpty()) sub = LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis());
             if (!t.optString("category").isEmpty()) sub += "　" + t.optString("category");
             if (!t.optString("note").isEmpty()) sub += "　" + t.optString("note");
             if (!t.optString("attachment").isEmpty()) sub += "　📷有照片";
@@ -2039,24 +2046,23 @@ public class MainActivity extends Activity {
             }
             long topSum = 0, freeSum = 0, dedSum = 0;
             List<String> histLines = new ArrayList<>();
-            for (int j = txs().length() - 1; j >= 0; j--) {
-                JSONObject t = txs().optJSONObject(j);
+            for (JSONObject t : LedgerCore.sortTxsDesc(txs())) {
                 if (t.isNull("phone_id") || t.optLong("phone_id") != p.optLong("id")) continue;
                 if ("expense".equals(t.optString("kind"))) {
                     topSum += t.optLong("amount_cents");
                     if (isFreeTopup(t)) {
                         freeSum += t.optLong("amount_cents");
                         histLines.add("免费活动充值 " + yuan(t.optLong("amount_cents"))
-                            + "（活动赠送）　" + t.optString("occurred_at_beijing"));
+                            + "（活动赠送）　" + LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis()));
                     } else {
                         histLines.add("充值 " + yuan(t.optLong("amount_cents"))
                             + "（" + accountName(t.optLong("account_id")) + "）　"
-                            + t.optString("occurred_at_beijing"));
+                            + LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis()));
                     }
                 } else if ("phone_deduction".equals(t.optString("kind"))) {
                     dedSum += t.optLong("amount_cents");
                     histLines.add("扣费 " + yuan(t.optLong("amount_cents"))
-                        + "　" + t.optString("occurred_at_beijing"));
+                        + "　" + LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis()));
                 }
             }
             TextView sum = tv("累计充值 " + yuan(topSum)
@@ -2179,7 +2185,7 @@ public class MainActivity extends Activity {
             String label = t.optString("kind");
             for (int k = 0; k < kinds.length; k++) if (kinds[k].equals(label)) label = labels[k];
             if (isFreeTopup(t)) label = "免费活动充值";
-            s.append(csv(t.optString("occurred_at_beijing"))).append(',')
+            s.append(csv(LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis()))).append(',')
              .append(label).append(',')
              .append(isFreeTopup(t) ? "" : csv(accountName(t.optLong("account_id")))).append(',')
              .append(t.isNull("to_account_id") ? "" : csv(accountName(t.optLong("to_account_id")))).append(',')
@@ -2389,12 +2395,10 @@ public class MainActivity extends Activity {
             LedgerCore.plainYuan(t.optLong("amount_cents")), true);
         EditText cat = input("分类", t.optString("category"), false);
         EditText note = input("备注", t.optString("note"), false);
-        EditText date = input("日期 yyyy-MM-dd HH:mm",
-            dateText(parseIso(t.optString("occurred_at"))), false);
         box.addView(fieldLabel("金额（元）")); box.addView(amt);
         box.addView(fieldLabel("分类")); box.addView(cat);
         box.addView(fieldLabel("备注")); box.addView(note);
-        box.addView(fieldLabel("日期（北京时间）")); box.addView(date);
+        long[] when = addTimeField(box, parseIso(t.optString("occurred_at")));
         final Spinner fKind = kindSp, fAcc = accSp, fTo = toSp, fPhone = phoneSp;
         final CheckBox fFree = freeCb;
         addPhotoSection(box, t);
@@ -2421,8 +2425,8 @@ public class MainActivity extends Activity {
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对，未保存"); return; }
-                long ms = parseDateText(date.getText().toString());
-                if (ms < 0) { toast("日期格式不对，未保存"); return; }
+                long ms = when[0];
+                if (ms <= 0) { toast("时间不对，未保存"); return; }
                 if (isTopup && fFree != null && !fFree.isChecked() && accs.isEmpty()) {
                     toast("没有付款账号，未保存"); return;
                 }
@@ -2461,7 +2465,7 @@ public class MainActivity extends Activity {
                         t.put("category", "免费活动充值");
                     t.put("note", note.getText().toString());
                     t.put("occurred_at", isoUtc(ms));
-                    t.put("occurred_at_beijing", beijing(ms));
+                    t.put("occurred_at_beijing", LedgerCore.beijingSmart(ms, System.currentTimeMillis()));
                     applyTx(t, 1); // 再应用新影响
                     save(); render(); toast("已保存，余额已校正");
                 } catch (Exception e) { toast("保存失败"); }
@@ -2632,6 +2636,32 @@ public class MainActivity extends Activity {
         for (JSONObject a : list) r.add(a.optString("name"));
         return r;
     }
+    /** 时间选择行：按钮显示所选日期时分，点开先选日期再选时间；返回 holder[0]=所选 ms。 */
+    long[] addTimeField(LinearLayout box, long initialMs) {
+        long[] sel = {initialMs > 0 ? initialMs : System.currentTimeMillis()};
+        box.addView(fieldLabel("时间（北京时间，可改成过去任意时间）"));
+        Button b = ghostBtn("", null);
+        Runnable refresh = () -> b.setText("🕐 " + LedgerCore.dateTimeText(sel[0])
+            + "　点此修改");
+        refresh.run();
+        b.setOnClickListener(v -> {
+            Calendar c = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
+            c.setTimeInMillis(sel[0]);
+            new DatePickerDialog(this, (dv, y, mo, d) -> {
+                new TimePickerDialog(this, (tv2, h, mi) -> {
+                    Calendar nc = Calendar.getInstance(
+                        TimeZone.getTimeZone("Asia/Shanghai"));
+                    nc.set(y, mo, d, h, mi, 0);
+                    nc.set(Calendar.MILLISECOND, 0);
+                    sel[0] = nc.getTimeInMillis();
+                    refresh.run();
+                }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show();
+            }, c.get(Calendar.YEAR), c.get(Calendar.MONTH),
+                c.get(Calendar.DAY_OF_MONTH)).show();
+        });
+        box.addView(b);
+        return sel;
+    }
     void dialogTx(Long phoneId) {
         List<JSONObject> accs = activeAccounts(null);
         if (accs.isEmpty()) { toast("先去「账号」页添加账号"); return; }
@@ -2644,6 +2674,7 @@ public class MainActivity extends Activity {
         box.addView(fieldLabel("类型")); box.addView(kindSp);
         box.addView(fieldLabel("账号（余额扣减 / 信用加欠款）")); box.addView(accSp);
         box.addView(amt); box.addView(cat); box.addView(note);
+        long[] when = addTimeField(box, System.currentTimeMillis());
         pendingPhoto = null;
         addPhotoSection(box, null);
         ScrollView txSv = new ScrollView(this); txSv.addView(box);
@@ -2653,7 +2684,8 @@ public class MainActivity extends Activity {
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
                 addTx(kindSp.getSelectedItemPosition() == 0 ? "expense" : "income",
                     accs.get(accSp.getSelectedItemPosition()).optLong("id"), null, phoneId,
-                    cents, cat.getText().toString(), note.getText().toString());
+                    cents, cat.getText().toString(), note.getText().toString(),
+                    false, when[0]);
                 if (pendingPhoto != null && txs().length() > 0) {
                     try {
                         txs().optJSONObject(txs().length() - 1)
@@ -2675,12 +2707,14 @@ public class MainActivity extends Activity {
         box.addView(fieldLabel("从余额账号")); box.addView(fromSp);
         box.addView(fieldLabel("还到信用账号")); box.addView(toSp);
         box.addView(amt);
+        long[] when = addTimeField(box, System.currentTimeMillis());
         styleDialog(new AlertDialog.Builder(this).setTitle("还款").setView(box)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
                 addTx("repayment", from.get(fromSp.getSelectedItemPosition()).optLong("id"),
-                    to.get(toSp.getSelectedItemPosition()).optLong("id"), null, cents, "", "");
+                    to.get(toSp.getSelectedItemPosition()).optLong("id"), null, cents, "", "",
+                    false, when[0]);
             }).setNegativeButton("取消", null).create());
     }
     void dialogAccount(JSONObject existing) {
@@ -2839,6 +2873,7 @@ public class MainActivity extends Activity {
         EditText amt = input("充值金额（元）", "", true);
         box.addView(free);
         box.addView(fieldLabel("付款账号")); box.addView(accSp); box.addView(amt);
+        long[] when = addTimeField(box, System.currentTimeMillis());
         free.setOnCheckedChangeListener((b, on) -> {
             accSp.setEnabled(!on);
             accSp.setAlpha(on ? 0.4f : 1f);
@@ -2848,24 +2883,27 @@ public class MainActivity extends Activity {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
                 if (free.isChecked()) {
-                    addTx("expense", 0, null, p.optLong("id"), cents, "免费活动充值", "", true);
+                    addTx("expense", 0, null, p.optLong("id"), cents, "免费活动充值", "", true, when[0]);
                 } else if (accs.isEmpty()) {
                     toast("先添加账号，或勾选免费活动充值");
                 } else {
                     addTx("expense", accs.get(accSp.getSelectedItemPosition()).optLong("id"),
-                        null, p.optLong("id"), cents, "话费充值", "");
+                        null, p.optLong("id"), cents, "话费充值", "", false, when[0]);
                 }
             }).setNegativeButton("取消", null).create());
     }
     void dialogDeduct(JSONObject p) {
         EditText amt = input("本月实际扣费（元）",
             LedgerCore.plainYuan(p.optLong("monthly_fee_cents")), true);
+        LinearLayout box = formBox();
+        box.addView(amt);
+        long[] when = addTimeField(box, System.currentTimeMillis());
         styleDialog(new AlertDialog.Builder(this).setTitle("记话费扣费 " + phoneLabel(p.optLong("id")))
-            .setView(amt)
+            .setView(box)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
-                addTx("phone_deduction", 0, null, p.optLong("id"), cents, "话费月租", "");
+                addTx("phone_deduction", 0, null, p.optLong("id"), cents, "话费月租", "", false, when[0]);
             }).setNegativeButton("取消", null).create());
     }
 }
