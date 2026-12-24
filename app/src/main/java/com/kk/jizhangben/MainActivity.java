@@ -832,6 +832,34 @@ public class MainActivity extends Activity {
             save(); render();
         } catch (Exception e) { toast("记账失败"); }
     }
+    /** 账号间转账：转出扣金额+手续费，转入加金额；本金不计收支，手续费计支出。 */
+    void addTransfer(long fromId, long toId, long cents, long feeCents,
+                     String note, long occurredMs) {
+        try {
+            JSONObject t = new JSONObject();
+            t.put("id", nextId(txs()));
+            t.put("kind", "transfer");
+            t.put("account_id", fromId);
+            t.put("to_account_id", toId);
+            t.put("phone_id", JSONObject.NULL);
+            t.put("amount_cents", cents);
+            t.put("amount_yuan", cents / 100.0);
+            if (feeCents > 0) {
+                t.put("fee_cents", feeCents);
+                t.put("fee_yuan", feeCents / 100.0);
+            }
+            t.put("category", "转账");
+            t.put("note", note);
+            long now = occurredMs > 0 ? occurredMs : System.currentTimeMillis();
+            t.put("occurred_at", isoUtc(now));
+            t.put("occurred_at_beijing",
+                LedgerCore.beijingSmart(now, System.currentTimeMillis()));
+            applyTx(t, 1);
+            try { txs().put(t); }
+            catch (Exception e) { applyTx(t, -1); throw e; }
+            save(); render();
+        } catch (Exception e) { toast("转账记账失败"); }
+    }
     static String isoUtc(long ms) { return LedgerCore.isoUtc(ms); }
     static String beijing(long ms) { return LedgerCore.beijing(ms); }
     static long parseIso(String s) { return LedgerCore.parseIso(s); }
@@ -949,10 +977,13 @@ public class MainActivity extends Activity {
         LinearLayout ops = new LinearLayout(this);
         Button b1 = smallBtn("＋ 记一笔", true, v -> dialogTx(null));
         Button b2 = smallBtn("还款", false, v -> dialogRepay());
-        b2.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
+        Button b3 = smallBtn("转账", false, v -> dialogTransfer());
         b1.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
+        b2.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
+        b3.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
         ((LinearLayout.LayoutParams) b1.getLayoutParams()).rightMargin = dp(10);
-        ops.addView(b1); ops.addView(b2);
+        ((LinearLayout.LayoutParams) b2.getLayoutParams()).rightMargin = dp(10);
+        ops.addView(b1); ops.addView(b2); ops.addView(b3);
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-1, -2);
         olp.bottomMargin = dp(14);
         ops.setLayoutParams(olp);
@@ -1351,14 +1382,20 @@ public class MainActivity extends Activity {
         Map<String, Long> byCat = new HashMap<>();
         for (int j = 0; j < txs().length(); j++) {
             JSONObject t = txs().optJSONObject(j);
-            if (!"expense".equals(t.optString("kind")) || isFreeTopup(t)) continue;
+            boolean isExp = "expense".equals(t.optString("kind")) && !isFreeTopup(t);
+            boolean isFee = "transfer".equals(t.optString("kind"))
+                && t.optLong("fee_cents") > 0;
+            if (!isExp && !isFee) continue;
             Calendar tc = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai"));
             tc.setTimeInMillis(parseIso(t.optString("occurred_at")));
             if (tc.get(Calendar.YEAR) != now.get(Calendar.YEAR)
                     || tc.get(Calendar.MONTH) != now.get(Calendar.MONTH)) continue;
-            String cat = t.optString("category").isEmpty()
-                ? "未分类" : t.optString("category");
-            byCat.merge(cat, t.optLong("amount_cents"), Long::sum);
+            if (isFee) byCat.merge("手续费", t.optLong("fee_cents"), Long::sum);
+            else {
+                String cat = t.optString("category").isEmpty()
+                    ? "未分类" : t.optString("category");
+                byCat.merge(cat, t.optLong("amount_cents"), Long::sum);
+            }
         }
         if (!byCat.isEmpty() && ms[0] > 0) {
             List<Map.Entry<String, Long>> cats = new ArrayList<>(byCat.entrySet());
@@ -1530,6 +1567,7 @@ public class MainActivity extends Activity {
         if (!txQuery.trim().isEmpty()) {
             String hay = (t.optString("category") + " " + t.optString("note") + " "
                 + (isFreeTopup(t) ? "免费活动充值 活动赠送 " : "")
+                + ("transfer".equals(kind) ? "转账 手续费 " : "")
                 + accountName(t.optLong("account_id")) + " "
                 + (t.isNull("to_account_id") ? "" : accountName(t.optLong("to_account_id"))) + " "
                 + (t.isNull("phone_id") ? "" : phoneLabel(t.optLong("phone_id")))).toLowerCase();
@@ -1541,10 +1579,13 @@ public class MainActivity extends Activity {
         LinearLayout ops = new LinearLayout(this);
         Button b1 = smallBtn("＋ 记一笔", true, v -> dialogTx(null));
         Button b2 = smallBtn("还款", false, v -> dialogRepay());
+        Button b3 = smallBtn("转账", false, v -> dialogTransfer());
         b1.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
         ((LinearLayout.LayoutParams) b1.getLayoutParams()).rightMargin = dp(10);
         b2.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
-        ops.addView(b1); ops.addView(b2);
+        ((LinearLayout.LayoutParams) b2.getLayoutParams()).rightMargin = dp(10);
+        b3.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1));
+        ops.addView(b1); ops.addView(b2); ops.addView(b3);
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-1, -2);
         olp.bottomMargin = dp(12);
         ops.setLayoutParams(olp);
@@ -1572,7 +1613,7 @@ public class MainActivity extends Activity {
         }
         fc.addView(searchRow);
         String[][] kinds = {{"all","全部"},{"expense","支出"},{"income","收入"},
-            {"repayment","还款"},{"phone","话费"}};
+            {"repayment","还款"},{"transfer","转账"},{"phone","话费"}};
         LinearLayout chipRow = new LinearLayout(this);
         LinearLayout.LayoutParams crlp = new LinearLayout.LayoutParams(-1, -2);
         crlp.topMargin = dp(10);
@@ -1587,7 +1628,10 @@ public class MainActivity extends Activity {
             ch.setOnClickListener(v -> { txKindFilter = k[0]; render(); });
             chipRow.addView(ch);
         }
-        fc.addView(chipRow);
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(chipRow);
+        fc.addView(chipScroll);
         LinearLayout monthRow = new LinearLayout(this);
         monthRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams mrlp = new LinearLayout.LayoutParams(-1, -2);
@@ -1629,6 +1673,11 @@ public class MainActivity extends Activity {
                 byCat.put(cat, byCat.getOrDefault(cat, 0L) + t.optLong("amount_cents"));
             }
             if ("income".equals(t.optString("kind"))) fInc += t.optLong("amount_cents");
+            if ("transfer".equals(t.optString("kind")) && t.optLong("fee_cents") > 0) {
+                fExp += t.optLong("fee_cents");
+                byCat.put("手续费", byCat.getOrDefault("手续费", 0L)
+                    + t.optLong("fee_cents"));
+            }
         }
         LinearLayout sc = card();
         sc.addView(tv("共 " + fCount + " 笔　支出 " + yuan(fExp) + "　收入 " + yuan(fInc),
@@ -1676,6 +1725,11 @@ public class MainActivity extends Activity {
                         + accountName(t.optLong("to_account_id"));
                     amt = yuan(t.optLong("amount_cents")); color = PRIMARY;
                     glyph = "↩"; glyphBg = CHIP; break;
+                case "transfer":
+                    label = "转账 " + accountName(t.optLong("account_id")) + " → "
+                        + accountName(t.optLong("to_account_id"));
+                    amt = yuan(t.optLong("amount_cents")); color = PRIMARY;
+                    glyph = "⇄"; glyphBg = CHIP; break;
                 case "phone_deduction":
                     label = "话费扣费 · " + phoneLabel(t.optLong("phone_id"));
                     amt = "-" + yuan(t.optLong("amount_cents")); color = GREEN;
@@ -1696,6 +1750,8 @@ public class MainActivity extends Activity {
                 parseIso(t.optString("occurred_at")), System.currentTimeMillis());
             if (sub.isEmpty()) sub = LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis());
             if (!t.optString("category").isEmpty()) sub += "　" + t.optString("category");
+            if ("transfer".equals(kind) && t.optLong("fee_cents") > 0)
+                sub += "　手续费 " + yuan(t.optLong("fee_cents"));
             if (!t.optString("note").isEmpty()) sub += "　" + t.optString("note");
             if (!t.optString("attachment").isEmpty()) sub += "　📷有照片";
             if (!first) c.addView(divider());
@@ -2177,9 +2233,9 @@ public class MainActivity extends Activity {
         return LedgerCore.buildExport(data, System.currentTimeMillis()).toString(2);
     }
     String exportCsv() {
-        StringBuilder s = new StringBuilder("﻿时间(北京),类型,账号,对方账号,手机号,分类,金额(元),备注\n");
-        String[] kinds = {"expense","income","repayment","phone_deduction"};
-        String[] labels = {"支出","收入","还款","话费扣费"};
+        StringBuilder s = new StringBuilder("﻿时间(北京),类型,账号,对方账号,手机号,分类,金额(元),手续费(元),备注\n");
+        String[] kinds = {"expense","income","repayment","phone_deduction","transfer"};
+        String[] labels = {"支出","收入","还款","话费扣费","转账"};
         for (int i = 0; i < txs().length(); i++) {
             JSONObject t = txs().optJSONObject(i);
             String label = t.optString("kind");
@@ -2192,6 +2248,9 @@ public class MainActivity extends Activity {
              .append(t.isNull("phone_id") ? "" : csv(phoneLabel(t.optLong("phone_id")))).append(',')
              .append(csv(t.optString("category"))).append(',')
              .append(LedgerCore.plainYuan(t.optLong("amount_cents"))).append(',')
+             .append("transfer".equals(t.optString("kind"))
+                 ? LedgerCore.plainYuan(Math.max(0, t.optLong("fee_cents"))) : "")
+             .append(',')
              .append(csv(t.optString("note"))).append('\n');
         }
         return s.toString();
@@ -2359,7 +2418,15 @@ public class MainActivity extends Activity {
         List<String> phNames = new ArrayList<>();
         for (JSONObject p : phs) phNames.add(phoneLabel(p.optLong("id")));
         String title;
-        if ("repayment".equals(kind)) {
+        EditText feeInput = null;
+        if ("transfer".equals(kind)) {
+            title = "编辑转账";
+            accSp = spinner(namesWithArchived(accs), selIndex(accs, t.optLong("account_id")));
+            toSp = spinner(namesWithArchived(accs),
+                selIndex(accs, t.isNull("to_account_id") ? -1 : t.optLong("to_account_id")));
+            box.addView(fieldLabel("转出账号（扣金额+手续费）")); box.addView(accSp);
+            box.addView(fieldLabel("转入账号（加金额）")); box.addView(toSp);
+        } else if ("repayment".equals(kind)) {
             title = "编辑还款";
             accSp = spinner(namesWithArchived(fromAccs), selIndex(fromAccs, t.optLong("account_id")));
             toSp = spinner(namesWithArchived(toAccs),
@@ -2396,9 +2463,16 @@ public class MainActivity extends Activity {
         EditText cat = input("分类", t.optString("category"), false);
         EditText note = input("备注", t.optString("note"), false);
         box.addView(fieldLabel("金额（元）")); box.addView(amt);
+        if ("transfer".equals(kind)) {
+            feeInput = input("手续费（元）",
+                LedgerCore.plainYuan(Math.max(0, t.optLong("fee_cents"))), true);
+            TextView fl = fieldLabel("手续费（元，手动填，花呗转出注意填）");
+            box.addView(fl); box.addView(feeInput);
+        }
         box.addView(fieldLabel("分类")); box.addView(cat);
         box.addView(fieldLabel("备注")); box.addView(note);
         long[] when = addTimeField(box, parseIso(t.optString("occurred_at")));
+        final EditText fFee = feeInput;
         final Spinner fKind = kindSp, fAcc = accSp, fTo = toSp, fPhone = phoneSp;
         final CheckBox fFree = freeCb;
         addPhotoSection(box, t);
@@ -2430,6 +2504,19 @@ public class MainActivity extends Activity {
                 if (isTopup && fFree != null && !fFree.isChecked() && accs.isEmpty()) {
                     toast("没有付款账号，未保存"); return;
                 }
+                long feeCents = 0;
+                if ("transfer".equals(kind)) {
+                    String feeText = fFee.getText().toString().trim();
+                    feeCents = feeText.isEmpty() ? 0 : parseCents(feeText);
+                    if (feeCents == Long.MIN_VALUE || feeCents < 0) {
+                        toast("手续费不对，未保存"); return;
+                    }
+                    if (accs.size() < 2) { toast("账号已被删除，未保存"); return; }
+                    if (accs.get(fAcc.getSelectedItemPosition()).optLong("id")
+                            == accs.get(fTo.getSelectedItemPosition()).optLong("id")) {
+                        toast("转出和转入不能是同一个账号，未保存"); return;
+                    }
+                }
                 // 先校验下拉列表非空，再撤销旧影响，避免撤销后取不到新账号把账改坏
                 if (("repayment".equals(kind) && (fromAccs.isEmpty() || toAccs.isEmpty()))
                         || ("phone_deduction".equals(kind) && phs.isEmpty())
@@ -2442,7 +2529,14 @@ public class MainActivity extends Activity {
                     applyTx(t, -1); // 先撤销旧影响
                     if (fKind != null) t.put("kind",
                         fKind.getSelectedItemPosition() == 0 ? "expense" : "income");
-                    if ("repayment".equals(kind)) {
+                    if ("transfer".equals(kind)) {
+                        t.put("account_id", accs.get(fAcc.getSelectedItemPosition()).optLong("id"));
+                        t.put("to_account_id", accs.get(fTo.getSelectedItemPosition()).optLong("id"));
+                        if (feeCents > 0) {
+                            t.put("fee_cents", feeCents);
+                            t.put("fee_yuan", feeCents / 100.0);
+                        } else { t.remove("fee_cents"); t.remove("fee_yuan"); }
+                    } else if ("repayment".equals(kind)) {
                         t.put("account_id", fromAccs.get(fAcc.getSelectedItemPosition()).optLong("id"));
                         t.put("to_account_id", toAccs.get(fTo.getSelectedItemPosition()).optLong("id"));
                     } else if ("phone_deduction".equals(kind)) {
@@ -2715,6 +2809,62 @@ public class MainActivity extends Activity {
                 addTx("repayment", from.get(fromSp.getSelectedItemPosition()).optLong("id"),
                     to.get(toSp.getSelectedItemPosition()).optLong("id"), null, cents, "", "",
                     false, when[0]);
+            }).setNegativeButton("取消", null).create());
+    }
+    static boolean isHuabei(JSONObject a) {
+        return a != null && (a.optString("name").contains("花呗")
+            || a.optString("subtype").contains("花呗"));
+    }
+    void dialogTransfer() {
+        List<JSONObject> accs = activeAccounts(null);
+        if (accs.size() < 2) { toast("至少需要两个账号才能转账"); return; }
+        LinearLayout box = formBox();
+        Spinner fromSp = spinner(names(accs), 0);
+        Spinner toSp = spinner(names(accs), 1);
+        EditText amt = input("转账金额（元）", "", true);
+        TextView feeLabel = fieldLabel("手续费（元，手动填，没有填 0）");
+        EditText fee = input("手续费（元）", "", true);
+        EditText note = input("备注", "", false);
+        box.addView(fieldLabel("转出账号（扣金额+手续费）")); box.addView(fromSp);
+        box.addView(fieldLabel("转入账号（加金额）")); box.addView(toSp);
+        box.addView(fieldLabel("转账金额（元）")); box.addView(amt);
+        box.addView(feeLabel); box.addView(fee);
+        box.addView(fieldLabel("备注")); box.addView(note);
+        Runnable refreshFee = () -> {
+            JSONObject from = accs.get(fromSp.getSelectedItemPosition());
+            if (isHuabei(from)) {
+                feeLabel.setText("⚠ 手续费（元，花呗转出会扣，手动填实际金额）");
+                feeLabel.setTextColor(AMBER);
+                fee.setHint("花呗手续费（元）");
+            } else {
+                feeLabel.setText("手续费（元，手动填，没有填 0）");
+                feeLabel.setTextColor(MUTED);
+                fee.setHint("手续费（元）");
+            }
+        };
+        fromSp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p, View v, int i, long id) {
+                refreshFee.run();
+            }
+            public void onNothingSelected(AdapterView<?> p) {}
+        });
+        refreshFee.run();
+        long[] when = addTimeField(box, System.currentTimeMillis());
+        ScrollView sv = new ScrollView(this); sv.addView(box);
+        styleDialog(new AlertDialog.Builder(this).setTitle("转账").setView(sv)
+            .setPositiveButton("保存", (d, w) -> {
+                long cents = parseCents(amt.getText().toString());
+                if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
+                String feeText = fee.getText().toString().trim();
+                long feeCents = feeText.isEmpty() ? 0 : parseCents(feeText);
+                if (feeCents == Long.MIN_VALUE || feeCents < 0) {
+                    toast("手续费不对"); return;
+                }
+                long fromId = accs.get(fromSp.getSelectedItemPosition()).optLong("id");
+                long toId = accs.get(toSp.getSelectedItemPosition()).optLong("id");
+                if (fromId == toId) { toast("转出和转入不能是同一个账号"); return; }
+                addTransfer(fromId, toId, cents, feeCents,
+                    note.getText().toString(), when[0]);
             }).setNegativeButton("取消", null).create());
     }
     void dialogAccount(JSONObject existing) {

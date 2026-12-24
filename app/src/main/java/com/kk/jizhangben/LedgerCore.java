@@ -188,6 +188,9 @@ final class LedgerCore {
      *          free_topup 只加话费，不动账号。
      * income:  余额账号加余额 / 信用账号减欠款。
      * repayment: 余额账号扣余额，信用账号减欠款（净资产不变）。
+     * transfer: 账号间转账。转出扣（金额+手续费 fee_cents）：余额类减余额、信用类加欠款；
+     *          转入加金额：余额类加余额、信用类减欠款（超额欠款为负=溢缴款，与超额还款一致，
+     *          不拦截以保证编辑/删除严格互逆）。净资产只减少手续费。
      * phone_deduction: 只扣话费余额（充值时已记支出，不重复记）。
      * 账号/号码已删除时对应一侧跳过，不影响其他账号。
      */
@@ -220,6 +223,20 @@ final class LedgerCore {
                 if (acc != null) acc.put("balance_cents", acc.optLong("balance_cents") - amt);
                 if (to != null) to.put("owed_cents", to.optLong("owed_cents") - amt);
                 break;
+            case "transfer": {
+                long out = amt + t.optLong("fee_cents") * sign;
+                if (acc != null) {
+                    if ("credit".equals(acc.optString("kind")))
+                        acc.put("owed_cents", acc.optLong("owed_cents") + out);
+                    else acc.put("balance_cents", acc.optLong("balance_cents") - out);
+                }
+                if (to != null) {
+                    if ("credit".equals(to.optString("kind")))
+                        to.put("owed_cents", to.optLong("owed_cents") - amt);
+                    else to.put("balance_cents", to.optLong("balance_cents") + amt);
+                }
+                break;
+            }
             case "phone_deduction":
                 if (ph != null) ph.put("balance_cents", ph.optLong("balance_cents") - amt);
                 break;
@@ -251,7 +268,8 @@ final class LedgerCore {
         return totalBalance(accounts) - totalOwed(accounts);
     }
 
-    /** 本月 [支出, 收入]（北京时间）；免费充值不算支出，还款/话费扣费不算收支。 */
+    /** 本月 [支出, 收入]（北京时间）；免费充值不算支出，还款/话费扣费不算收支；
+     *  转账本金不算收支，只有手续费计入支出。 */
     static long[] monthSums(JSONArray txs, long nowMs) {
         Calendar now = Calendar.getInstance(BJ);
         now.setTimeInMillis(nowMs);
@@ -271,6 +289,8 @@ final class LedgerCore {
                 exp += t.optLong("amount_cents");
             else if ("income".equals(t.optString("kind")))
                 inc += t.optLong("amount_cents");
+            else if ("transfer".equals(t.optString("kind")))
+                exp += Math.max(0, t.optLong("fee_cents"));
         }
         return new long[]{exp, inc};
     }
@@ -294,6 +314,8 @@ final class LedgerCore {
                 trend[idx][0] += t.optLong("amount_cents");
             else if ("income".equals(t.optString("kind")))
                 trend[idx][1] += t.optLong("amount_cents");
+            else if ("transfer".equals(t.optString("kind")))
+                trend[idx][0] += Math.max(0, t.optLong("fee_cents"));
         }
         return trend;
     }
@@ -352,7 +374,8 @@ final class LedgerCore {
         o.put("notes", new JSONArray(Arrays.asList(
             "金额字段 *_cents 单位是分（整数），*_yuan 单位是元；以 cents 为准。",
             "accounts.kind：balance=余额账号；credit=信用账号（owed_cents 已欠，credit_limit_cents 额度，statement_day 账单日，repayment_day 还款日）。",
-            "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费。",
+            "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费 / transfer 账号间转账。",
+            "transactions.transfer：account_id=转出账号、to_account_id=转入账号、amount_cents=转账金额；fee_cents（可选）=手续费，转出账号额外扣手续费（余额类减余额、信用类加欠款，如花呗转出），转入账号只加转账金额（信用类减欠款，超额欠款为负表示溢缴款）。转账本金不计收支，手续费计入支出；旧备份无此 kind/字段不受影响。",
             "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
             "phones.carrier（可选）：运营商（移动/联通/电信/广电/其他）；旧备份无此字段时按手机号段自动识别。",
             "recurring_bills（可选）：周期账单规则（name/kind/account_id/amount_cents/day_of_month/category/auto=到期自动记账/enabled/last_posted_ym=上次已记月份防重复）；旧备份无此字段按无周期账单处理。",
@@ -396,6 +419,7 @@ final class LedgerCore {
                     t.put("amount_cents", -amt);
                     t.put("amount_yuan", -amt / 100.0);
                 }
+                if (t.optLong("fee_cents") < 0) t.put("fee_cents", 0);
             }
             JSONArray rec = o.optJSONArray("recurring_bills");
             nd.put("accounts", accs);
