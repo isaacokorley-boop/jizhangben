@@ -181,11 +181,40 @@ final class LedgerCore {
     static boolean isFreeTopup(JSONObject t) {
         return t != null && t.optBoolean("free_topup");
     }
+    /** 充话费到账金额（分）：有 credited_cents 用它（优惠充值），否则等于实付 amount_cents。 */
+    static long creditedCents(JSONObject t) {
+        if (t == null) return 0;
+        return !t.isNull("credited_cents")
+            ? t.optLong("credited_cents") : t.optLong("amount_cents");
+    }
+    /** 是否优惠充值（填了到账金额且与实付不同，或显式存了 credited_cents）。 */
+    static boolean hasDiscountTopup(JSONObject t) {
+        return t != null && !t.isNull("credited_cents")
+            && !isFreeTopup(t) && !t.isNull("phone_id");
+    }
+    /** 优惠差额=到账-实付（分）；正=优惠省了/多到账，负=多付。 */
+    static long discountCents(JSONObject t) {
+        return hasDiscountTopup(t) ? creditedCents(t) - t.optLong("amount_cents") : 0;
+    }
+    /** 累计免费领话费（分）：phoneId<0 统计全部手机号，否则只统计该号码的赠记录。 */
+    static long freeTopupTotal(JSONArray txs, long phoneId) {
+        long sum = 0;
+        if (txs != null) for (int i = 0; i < txs.length(); i++) {
+            JSONObject t = txs.optJSONObject(i);
+            if (t == null || !isFreeTopup(t)) continue;
+            if (phoneId >= 0 && (t.isNull("phone_id")
+                    || t.optLong("phone_id") != phoneId)) continue;
+            sum += creditedCents(t);
+        }
+        return sum;
+    }
 
     /**
      * 账目对余额/欠款/话费的影响，sign=+1 应用，-1 撤销（严格互逆）。
-     * expense: 余额账号扣余额 / 信用账号加欠款；带 phone_id 时话费余额同步加（充话费）；
-     *          free_topup 只加话费，不动账号。
+     * expense: 余额账号扣余额 / 信用账号加欠款（扣实付 amount_cents）；带 phone_id 时
+     *          话费余额加到账 credited_cents（优惠充值：充10到账12实付10到账12、
+     *          充10只需9实付9到账10；无 credited_cents 时到账=实付）；
+     *          free_topup 只加话费，不动账号。支出只记实付。
      * income:  余额账号加余额 / 信用账号减欠款。
      * repayment: 余额账号扣余额，信用账号减欠款（净资产不变）。
      * transfer: 账号间转账。手续费从转账金额里扣：转出扣金额（余额类减余额、信用类加欠款，
@@ -211,7 +240,8 @@ final class LedgerCore {
                         acc.put("owed_cents", acc.optLong("owed_cents") + amt);
                     else acc.put("balance_cents", acc.optLong("balance_cents") - amt);
                 }
-                if (ph != null) ph.put("balance_cents", ph.optLong("balance_cents") + amt);
+                if (ph != null) ph.put("balance_cents",
+                    ph.optLong("balance_cents") + creditedCents(t) * sign);
                 break;
             case "income":
                 if (acc != null) {
@@ -415,7 +445,8 @@ final class LedgerCore {
             "accounts.kind：balance=余额账号；credit=信用账号（owed_cents 已欠，credit_limit_cents 额度，statement_day 账单日，repayment_day 还款日）。",
             "transactions.kind：expense 支出 / income 收入 / repayment 还款 / phone_deduction 话费扣费 / transfer 账号间转账。",
             "transactions.transfer：account_id=转出账号、to_account_id=转入账号、amount_cents=转账金额；fee_cents（可选）=手续费，从转账金额里扣：转出账号扣转账金额（余额类减余额、信用类加欠款，如花呗转500欠款加500），转入账号到账金额减手续费（信用类减欠款，超额欠款为负表示溢缴款）；手续费须小于金额。transfer_fee_rule=2 表示已按此口径记账，旧备份无此字段导入时自动校正余额。转账本金不计收支，手续费计入支出；旧备份无此 kind/字段不受影响。",
-            "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。",
+            "transactions.free_topup（可选，true=免费活动充值）：运营商赠送的话费，只加话费余额、不记支出、account_id=0；旧备份无此字段按普通充值处理。累计免费领话费=该手机号全部 free_topup 记录金额合计。",
+            "transactions.credited_cents（可选，充话费到账金额，单位分）：充值有优惠时 amount_cents=实付（账号实际扣、记支出），credited_cents=话费实际到账（如充10到账12：实付1000、到账1200；充10只需9：实付900、到账1000），优惠差额=到账-实付（负数=多付）；credited_yuan 为元。旧备份无此字段按到账=实付处理。",
             "phones.carrier（可选）：运营商（移动/联通/电信/广电/其他）；旧备份无此字段时按手机号段自动识别。",
             "recurring_bills（可选）：周期账单规则（name/kind/account_id/amount_cents/day_of_month/category/auto=到期自动记账/enabled/last_posted_ym=上次已记月份防重复）；旧备份无此字段按无周期账单处理。",
             "transactions.occurred_at：账目发生时间（ISO UTC），记账时可自选日期时分、默认当前时间；occurred_at_beijing 为北京时间显示文本。旧备份同字段直接兼容。",
@@ -459,6 +490,11 @@ final class LedgerCore {
                     t.put("amount_yuan", -amt / 100.0);
                 }
                 if (t.optLong("fee_cents") < 0) t.put("fee_cents", 0);
+                if (!t.isNull("credited_cents")) {
+                    long cr = t.optLong("credited_cents");
+                    if (cr <= 0) { t.remove("credited_cents"); t.remove("credited_yuan"); }
+                    else t.put("credited_yuan", cr / 100.0);
+                }
                 long amtAbs = Math.abs(t.optLong("amount_cents"));
                 if ("transfer".equals(t.optString("kind")) && amtAbs > 0
                         && t.optLong("fee_cents") >= amtAbs) {

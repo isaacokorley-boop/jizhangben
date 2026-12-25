@@ -812,6 +812,12 @@ public class MainActivity extends Activity {
     }
     void addTx(String kind, long accId, Long toId, Long phoneId, long cents,
                String category, String note, boolean freeTopup, long occurredMs) {
+        addTx(kind, accId, toId, phoneId, cents, category, note, freeTopup, occurredMs, 0);
+    }
+    /** creditedCents>0=优惠充值到账金额（cents 为实付）；0=到账等于实付不存字段。 */
+    void addTx(String kind, long accId, Long toId, Long phoneId, long cents,
+               String category, String note, boolean freeTopup, long occurredMs,
+               long creditedCents) {
         try {
             JSONObject t = new JSONObject();
             t.put("id", nextId(txs()));
@@ -824,6 +830,10 @@ public class MainActivity extends Activity {
             t.put("category", category);
             t.put("note", note);
             if (freeTopup) t.put("free_topup", true);
+            if (creditedCents > 0 && !freeTopup) {
+                t.put("credited_cents", creditedCents);
+                t.put("credited_yuan", creditedCents / 100.0);
+            }
             long now = occurredMs > 0 ? occurredMs : System.currentTimeMillis();
             t.put("occurred_at", isoUtc(now));
             t.put("occurred_at_beijing",
@@ -1032,6 +1042,12 @@ public class MainActivity extends Activity {
         // 话费：与话费页一致按运营商分组折叠，首页默认收起、状态单独记
         LinearLayout pc = card();
         pc.addView(sectionTitle("话费"));
+        long homeFree = LedgerCore.freeTopupTotal(txs(), -1);
+        if (phones().length() > 0) {
+            TextView hf = tv("累计免费领话费 " + yuan(homeFree), 13, RED, true);
+            hf.setPadding(0, dp(2), 0, dp(6));
+            pc.addView(hf);
+        }
         if (phones().length() == 0) pc.addView(emptyState("☎", "还没有手机号\n去「话费」页添加"));
         else {
             boolean firstG = true;
@@ -1065,8 +1081,11 @@ public class MainActivity extends Activity {
                     mid.addView(pl);
                     boolean[] fw = new boolean[1];
                     String fc = phoneForecastText(ph, fw);
-                    TextView sub = tv(fc.isEmpty()
-                        ? "月租 " + yuan(ph.optLong("monthly_fee_cents")) : fc,
+                    long phFree = LedgerCore.freeTopupTotal(txs(), ph.optLong("id"));
+                    String subText = (fc.isEmpty()
+                        ? "月租 " + yuan(ph.optLong("monthly_fee_cents")) : fc)
+                        + (phFree > 0 ? "　免费领 " + yuan(phFree) : "");
+                    TextView sub = tv(subText,
                         12, fw[0] ? RED : MUTED, fw[0]);
                     sub.setSingleLine(true);
                     sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1568,7 +1587,8 @@ public class MainActivity extends Activity {
         }
         if (!txQuery.trim().isEmpty()) {
             String hay = (t.optString("category") + " " + t.optString("note") + " "
-                + (isFreeTopup(t) ? "免费活动充值 活动赠送 " : "")
+                + (isFreeTopup(t) ? "免费活动充值 活动赠送 免费领 " : "")
+                + (LedgerCore.hasDiscountTopup(t) ? "充值优惠 优惠 " : "")
                 + ("transfer".equals(kind) ? "转账 手续费 " : "")
                 + accountName(t.optLong("account_id")) + " "
                 + (t.isNull("to_account_id") ? "" : accountName(t.optLong("to_account_id"))) + " "
@@ -1758,6 +1778,13 @@ public class MainActivity extends Activity {
                     + "　手续费 " + yuan(t.optLong("fee_cents"))
                     + "　到账 " + yuan(t.optLong("amount_cents")
                         - t.optLong("fee_cents"));
+            if (LedgerCore.hasDiscountTopup(t)) {
+                long disc = LedgerCore.discountCents(t);
+                sub += "　实付 " + yuan(t.optLong("amount_cents"))
+                    + "　到账 " + yuan(LedgerCore.creditedCents(t))
+                    + (disc > 0 ? "　优惠 " + yuan(disc)
+                        : disc < 0 ? "　多付 " + yuan(-disc) : "");
+            }
             if (!t.optString("note").isEmpty()) sub += "　" + t.optString("note");
             if (!t.optString("attachment").isEmpty()) sub += "　📷有照片";
             if (!first) c.addView(divider());
@@ -2047,6 +2074,14 @@ public class MainActivity extends Activity {
     // ---------- 话费 ----------
     void renderPhones() {
         content.addView(btn("＋ 添加手机号", v -> dialogPhone(null)));
+        if (phones().length() > 0) {
+            LinearLayout tc = card();
+            tc.addView(tv("全部手机号累计免费领话费", 12, MUTED, false));
+            TextView tvv = tv(yuan(LedgerCore.freeTopupTotal(txs(), -1)), 22, RED, true);
+            tvv.setPadding(0, dp(4), 0, 0);
+            tc.addView(tvv);
+            content.addView(tc);
+        }
         if (phones().length() == 0) {
             LinearLayout c = card();
             c.addView(emptyState("☎", "还没有手机号\n添加后可记话费余额、月租和每月扣费"));
@@ -2106,19 +2141,27 @@ public class MainActivity extends Activity {
                 w.setLayoutParams(wlp);
                 c.addView(w);
             }
-            long topSum = 0, freeSum = 0, dedSum = 0;
+            long topSum = 0, freeSum = 0, dedSum = 0, paidSum = 0;
             List<String> histLines = new ArrayList<>();
             for (JSONObject t : LedgerCore.sortTxsDesc(txs())) {
                 if (t.isNull("phone_id") || t.optLong("phone_id") != p.optLong("id")) continue;
                 if ("expense".equals(t.optString("kind"))) {
-                    topSum += t.optLong("amount_cents");
+                    topSum += LedgerCore.creditedCents(t);
                     if (isFreeTopup(t)) {
-                        freeSum += t.optLong("amount_cents");
-                        histLines.add("免费活动充值 " + yuan(t.optLong("amount_cents"))
+                        freeSum += LedgerCore.creditedCents(t);
+                        histLines.add("免费活动充值 " + yuan(LedgerCore.creditedCents(t))
                             + "（活动赠送）　" + LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis()));
                     } else {
-                        histLines.add("充值 " + yuan(t.optLong("amount_cents"))
-                            + "（" + accountName(t.optLong("account_id")) + "）　"
+                        paidSum += t.optLong("amount_cents");
+                        String discTxt = "";
+                        if (LedgerCore.hasDiscountTopup(t)) {
+                            long disc = LedgerCore.discountCents(t);
+                            discTxt = "，实付 " + yuan(t.optLong("amount_cents"))
+                                + (disc > 0 ? "，优惠 " + yuan(disc)
+                                    : disc < 0 ? "，多付 " + yuan(-disc) : "");
+                        }
+                        histLines.add("充值到账 " + yuan(LedgerCore.creditedCents(t))
+                            + "（" + accountName(t.optLong("account_id")) + discTxt + "）　"
                             + LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis()));
                     }
                 } else if ("phone_deduction".equals(t.optString("kind"))) {
@@ -2127,11 +2170,14 @@ public class MainActivity extends Activity {
                         + "　" + LedgerCore.beijingSmart(parseIso(t.optString("occurred_at")), System.currentTimeMillis()));
                 }
             }
-            TextView sum = tv("累计充值 " + yuan(topSum)
-                + (freeSum > 0 ? "（其中免费活动 " + yuan(freeSum) + "）" : "")
+            TextView freeTv = tv("累计免费领话费 " + yuan(freeSum), 14, RED, true);
+            freeTv.setPadding(0, dp(12), 0, 0);
+            c.addView(freeTv);
+            TextView sum = tv("累计充值到账 " + yuan(topSum)
+                + "　·　累计实付 " + yuan(paidSum)
                 + "　·　累计扣费 " + yuan(dedSum),
                 12, MUTED, false);
-            sum.setPadding(0, dp(12), 0, 0);
+            sum.setPadding(0, dp(4), 0, 0);
             c.addView(sum);
             if (!histLines.isEmpty()) {
                 // 充值/扣费记录默认折叠只显最近3条，展开状态按手机号记住
@@ -2239,7 +2285,7 @@ public class MainActivity extends Activity {
         return LedgerCore.buildExport(data, System.currentTimeMillis()).toString(2);
     }
     String exportCsv() {
-        StringBuilder s = new StringBuilder("﻿时间(北京),类型,账号,对方账号,手机号,分类,金额(元),手续费(元),备注\n");
+        StringBuilder s = new StringBuilder("﻿时间(北京),类型,账号,对方账号,手机号,分类,金额(元),手续费(元),到账话费(元),优惠(元),备注\n");
         String[] kinds = {"expense","income","repayment","phone_deduction","transfer"};
         String[] labels = {"支出","收入","还款","话费扣费","转账"};
         for (int i = 0; i < txs().length(); i++) {
@@ -2256,6 +2302,12 @@ public class MainActivity extends Activity {
              .append(LedgerCore.plainYuan(t.optLong("amount_cents"))).append(',')
              .append("transfer".equals(t.optString("kind"))
                  ? LedgerCore.plainYuan(Math.max(0, t.optLong("fee_cents"))) : "")
+             .append(',')
+             .append(!t.isNull("phone_id") && "expense".equals(t.optString("kind"))
+                 ? LedgerCore.plainYuan(LedgerCore.creditedCents(t)) : "")
+             .append(',')
+             .append(LedgerCore.hasDiscountTopup(t)
+                 ? LedgerCore.plainYuan(LedgerCore.discountCents(t)) : "")
              .append(',')
              .append(csv(t.optString("note"))).append('\n');
         }
@@ -2414,7 +2466,7 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         Spinner kindSp = null, accSp = null, toSp = null, phoneSp = null;
-        CheckBox freeCb = null;
+        CheckBox freeCb = null, discCb = null;
         List<JSONObject> accs = allAccounts(null);
         List<JSONObject> fromAccs = allAccounts("balance");
         List<JSONObject> toAccs = allAccounts("credit");
@@ -2446,17 +2498,26 @@ public class MainActivity extends Activity {
         } else if (isTopup) {
             title = isFreeTopup(t) ? "编辑免费活动充值" : "编辑充话费";
             freeCb = checkBox("免费活动充值（运营商赠送，不花钱）", isFreeTopup(t));
+            discCb = checkBox("充值有优惠（实付和到账不一样）",
+                LedgerCore.hasDiscountTopup(t));
             accSp = spinner(namesWithArchived(accs), selIndex(accs, t.optLong("account_id")));
             phoneSp = spinner(phNames, selIndex(phs, t.optLong("phone_id")));
             box.addView(freeCb);
+            box.addView(discCb);
             box.addView(fieldLabel("付款账号")); box.addView(accSp);
             box.addView(fieldLabel("充到手机号")); box.addView(phoneSp);
             final Spinner fAccSp = accSp;
+            final CheckBox fDiscCb = discCb;
             freeCb.setOnCheckedChangeListener((b, on) -> {
                 fAccSp.setEnabled(!on);
                 fAccSp.setAlpha(on ? 0.4f : 1f);
+                fDiscCb.setEnabled(!on);
+                if (on) fDiscCb.setChecked(false);
             });
-            if (isFreeTopup(t)) { accSp.setEnabled(false); accSp.setAlpha(0.4f); }
+            if (isFreeTopup(t)) {
+                accSp.setEnabled(false); accSp.setAlpha(0.4f);
+                discCb.setEnabled(false);
+            }
         } else {
             title = "编辑账目";
             kindSp = spinner(Arrays.asList("支出", "收入"), "income".equals(kind) ? 1 : 0);
@@ -2468,8 +2529,25 @@ public class MainActivity extends Activity {
             LedgerCore.plainYuan(t.optLong("amount_cents")), true);
         EditText cat = input("分类", t.optString("category"), false);
         EditText note = input("备注", t.optString("note"), false);
-        box.addView(fieldLabel("金额（元）")); box.addView(amt);
-        if ("transfer".equals(kind)) {
+        box.addView(fieldLabel(isTopup ? "金额（元，优惠时填实付）" : "金额（元）"));
+        box.addView(amt);
+        EditText creditedInput = null;
+        if (isTopup) {
+            creditedInput = input("到账金额（元）",
+                LedgerCore.plainYuan(LedgerCore.creditedCents(t)), true);
+            TextView cl = fieldLabel("到账金额（元，话费实际到账，如充10到账12填12、充10只需9填10）");
+            box.addView(cl); box.addView(creditedInput);
+            final EditText fCred = creditedInput;
+            final TextView fCl = cl;
+            boolean discOn = discCb != null && discCb.isChecked();
+            fCred.setVisibility(discOn ? View.VISIBLE : View.GONE);
+            fCl.setVisibility(discOn ? View.VISIBLE : View.GONE);
+            if (discCb != null) discCb.setOnCheckedChangeListener((b, on) -> {
+                fCred.setVisibility(on ? View.VISIBLE : View.GONE);
+                fCl.setVisibility(on ? View.VISIBLE : View.GONE);
+            });
+        }
+                if ("transfer".equals(kind)) {
             feeInput = input("手续费（元）",
                 LedgerCore.plainYuan(Math.max(0, t.optLong("fee_cents"))), true);
             TextView fl = fieldLabel("手续费（元，从金额里扣，手动填）");
@@ -2480,7 +2558,8 @@ public class MainActivity extends Activity {
         long[] when = addTimeField(box, parseIso(t.optString("occurred_at")));
         final EditText fFee = feeInput;
         final Spinner fKind = kindSp, fAcc = accSp, fTo = toSp, fPhone = phoneSp;
-        final CheckBox fFree = freeCb;
+        final CheckBox fFree = freeCb, fDisc = discCb;
+        final EditText fCredited = creditedInput;
         addPhotoSection(box, t);
         AlertDialog[] holder = new AlertDialog[1];
         Button del = ghostBtn("删除这笔账", v -> styleDialog(new AlertDialog.Builder(this)
@@ -2510,6 +2589,15 @@ public class MainActivity extends Activity {
                 if (isTopup && fFree != null && !fFree.isChecked() && accs.isEmpty()) {
                     toast("没有付款账号，未保存"); return;
                 }
+                long creditedCents = 0;
+                if (isTopup && fDisc != null && fDisc.isChecked()
+                        && (fFree == null || !fFree.isChecked())) {
+                    creditedCents = parseCents(fCredited.getText().toString());
+                    if (creditedCents == Long.MIN_VALUE || creditedCents <= 0) {
+                        toast("到账金额不对，未保存"); return;
+                    }
+                }
+                final long fCreditedCents = creditedCents;
                 long feeCents = 0;
                 if ("transfer".equals(kind)) {
                     String feeText = fFee.getText().toString().trim();
@@ -2553,6 +2641,10 @@ public class MainActivity extends Activity {
                     } else if (isTopup) {
                         boolean free = fFree != null && fFree.isChecked();
                         if (free) t.put("free_topup", true); else t.remove("free_topup");
+                        if (!free && fCreditedCents > 0) {
+                            t.put("credited_cents", fCreditedCents);
+                            t.put("credited_yuan", fCreditedCents / 100.0);
+                        } else { t.remove("credited_cents"); t.remove("credited_yuan"); }
                         t.put("account_id", free ? 0
                             : accs.get(fAcc.getSelectedItemPosition()).optLong("id"));
                         t.put("phone_id", phs.get(fPhone.getSelectedItemPosition()).optLong("id"));
@@ -3031,26 +3123,49 @@ public class MainActivity extends Activity {
         List<JSONObject> accs = activeAccounts(null);
         LinearLayout box = formBox();
         CheckBox free = checkBox("免费活动充值（运营商赠送，不花钱）", false);
+        CheckBox disc = checkBox("充值有优惠（实付和到账不一样）", false);
         Spinner accSp = spinner(names(accs), 0);
-        EditText amt = input("充值金额（元）", "", true);
+        EditText amt = input("实付金额（元，账号实际扣的）", "", true);
+        EditText credited = input("到账金额（元，话费实际到账）", "", true);
+        TextView creditedLabel = fieldLabel(
+            "到账金额（元，如充10到账12：实付10到账12；充10只需9：实付9到账10）");
+        credited.setVisibility(View.GONE);
+        creditedLabel.setVisibility(View.GONE);
         box.addView(free);
-        box.addView(fieldLabel("付款账号")); box.addView(accSp); box.addView(amt);
+        box.addView(disc);
+        box.addView(fieldLabel("付款账号")); box.addView(accSp);
+        box.addView(fieldLabel("金额（元，优惠时填实付）")); box.addView(amt);
+        box.addView(creditedLabel); box.addView(credited);
         long[] when = addTimeField(box, System.currentTimeMillis());
         free.setOnCheckedChangeListener((b, on) -> {
             accSp.setEnabled(!on);
             accSp.setAlpha(on ? 0.4f : 1f);
+            disc.setEnabled(!on);
+            if (on) disc.setChecked(false);
+        });
+        disc.setOnCheckedChangeListener((b, on) -> {
+            credited.setVisibility(on ? View.VISIBLE : View.GONE);
+            creditedLabel.setVisibility(on ? View.VISIBLE : View.GONE);
         });
         styleDialog(new AlertDialog.Builder(this).setTitle("充话费 " + phoneLabel(p.optLong("id"))).setView(box)
             .setPositiveButton("保存", (d, w) -> {
                 long cents = parseCents(amt.getText().toString());
                 if (cents == Long.MIN_VALUE || cents <= 0) { toast("金额不对"); return; }
+                long creditedCents = 0;
+                if (disc.isChecked() && !free.isChecked()) {
+                    creditedCents = parseCents(credited.getText().toString());
+                    if (creditedCents == Long.MIN_VALUE || creditedCents <= 0) {
+                        toast("到账金额不对"); return;
+                    }
+                }
                 if (free.isChecked()) {
                     addTx("expense", 0, null, p.optLong("id"), cents, "免费活动充值", "", true, when[0]);
                 } else if (accs.isEmpty()) {
                     toast("先添加账号，或勾选免费活动充值");
                 } else {
                     addTx("expense", accs.get(accSp.getSelectedItemPosition()).optLong("id"),
-                        null, p.optLong("id"), cents, "话费充值", "", false, when[0]);
+                        null, p.optLong("id"), cents, "话费充值", "", false, when[0],
+                        creditedCents);
                 }
             }).setNegativeButton("取消", null).create());
     }

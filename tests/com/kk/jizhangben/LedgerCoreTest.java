@@ -482,6 +482,74 @@ public class LedgerCoreTest {
         eq("手续费等于金额清洗", 999, LedgerCore.sanitizeBackup(dirtyBigFee)
             .optJSONArray("transactions").optJSONObject(0).optLong("fee_cents"));
 
+        // ===== 3.5 充值优惠（Boss例子）+ 免费领话费统计 =====
+        // 例1 充10到账12：实付1000到账1200，账号扣10、话费加12、优惠2、支出记10
+        JSONArray dAccs = new JSONArray().put(acc(1, "balance", 100000, 0));
+        JSONArray dPhs = new JSONArray().put(phone(1, 5000, 3000));
+        JSONObject d1 = tx("expense", 1, null, 1L, 1000);
+        d1.put("credited_cents", 1200);
+        LedgerCore.applyTx(dAccs, dPhs, d1, 1);
+        eq("充10到账12账号扣实付10", 99000, dAccs.optJSONObject(0).optLong("balance_cents"));
+        eq("充10到账12话费加12", 6200, dPhs.optJSONObject(0).optLong("balance_cents"));
+        eq("充10到账12优惠2元", 200, LedgerCore.discountCents(d1));
+        ok("充10到账12识别优惠", LedgerCore.hasDiscountTopup(d1));
+        eq("优惠支出只记实付", 1000,
+            LedgerCore.monthSums(new JSONArray().put(d1), 2026, 11)[0]);
+        LedgerCore.applyTx(dAccs, dPhs, d1, -1);
+        eq("优惠删除回滚账号", 100000, dAccs.optJSONObject(0).optLong("balance_cents"));
+        eq("优惠删除回滚话费", 5000, dPhs.optJSONObject(0).optLong("balance_cents"));
+        // 例2 充10只需9：实付900到账1000，账号扣9、话费加10、优惠1
+        JSONObject d2 = tx("expense", 1, null, 1L, 900);
+        d2.put("credited_cents", 1000);
+        LedgerCore.applyTx(dAccs, dPhs, d2, 1);
+        eq("充10只需9账号扣9", 99100, dAccs.optJSONObject(0).optLong("balance_cents"));
+        eq("充10只需9话费加10", 6000, dPhs.optJSONObject(0).optLong("balance_cents"));
+        eq("充10只需9优惠1元", 100, LedgerCore.discountCents(d2));
+        // 到账小于实付不限制，差额为负（多付）；信用账号充优惠加欠实付
+        JSONObject d3 = tx("expense", 2, null, 1L, 1000);
+        d3.put("credited_cents", 800);
+        eq("到账小于实付差额负", -200, LedgerCore.discountCents(d3));
+        JSONArray cAccs = new JSONArray().put(acc(2, "credit", 0, 50000));
+        LedgerCore.applyTx(cAccs, dPhs, d3, 1);
+        eq("花呗充优惠欠款加实付", 51000, cAccs.optJSONObject(0).optLong("owed_cents"));
+        // 无 credited 旧记录到账=实付
+        JSONObject d4 = tx("expense", 1, null, 1L, 2000);
+        eq("旧记录到账等于实付", 2000, LedgerCore.creditedCents(d4));
+        ok("旧记录非优惠", !LedgerCore.hasDiscountTopup(d4));
+        // 免费领统计：按号码/全部，编辑删除后自动跟随（纯合计）
+        JSONObject g1 = tx("expense", 0, null, 1L, 500); g1.put("free_topup", true);
+        JSONObject g2 = tx("expense", 0, null, 1L, 300); g2.put("free_topup", true);
+        JSONObject g3 = tx("expense", 0, null, 2L, 700); g3.put("free_topup", true);
+        JSONArray fTxs = new JSONArray().put(g1).put(g2).put(g3).put(d4);
+        eq("免费领按号码统计", 800, LedgerCore.freeTopupTotal(fTxs, 1));
+        eq("免费领全部统计", 1500, LedgerCore.freeTopupTotal(fTxs, -1));
+        g1.put("amount_cents", 600); // 编辑赠记录金额
+        eq("编辑赠记录统计跟随", 900, LedgerCore.freeTopupTotal(fTxs, 1));
+        fTxs.remove(1); // 删除一条赠记录
+        eq("删除赠记录统计跟随", 600, LedgerCore.freeTopupTotal(fTxs, 1));
+        // 备份往返：credited 保留；旧备份无字段可导入；脏 credited 清洗
+        JSONObject bk35 = new JSONObject();
+        bk35.put("format", "ji-zhang-ben-backup"); bk35.put("format_version", 1);
+        bk35.put("transfer_fee_rule", 2);
+        bk35.put("accounts", new JSONArray().put(acc(1, "balance", 99000, 0)));
+        bk35.put("phones", new JSONArray().put(phone(1, 6200, 3000)));
+        bk35.put("transactions", new JSONArray().put(d1).put(g2));
+        JSONObject imp35 = LedgerCore.sanitizeBackup(bk35);
+        eq("备份导入credited保留", 1200, imp35.optJSONArray("transactions")
+            .optJSONObject(0).optLong("credited_cents"));
+        eq("旧备份导入免费统计", 300,
+            LedgerCore.freeTopupTotal(imp35.optJSONArray("transactions"), -1));
+        JSONObject exp35 = LedgerCore.buildExport(imp35, now26);
+        eq("导出credited不丢", 1200, LedgerCore.sanitizeBackup(exp35)
+            .optJSONArray("transactions").optJSONObject(0).optLong("credited_cents"));
+        JSONObject dirtyCr = new JSONObject(
+            "{\"format\":\"ji-zhang-ben-backup\",\"transfer_fee_rule\":2,"
+            + "\"accounts\":[],\"phones\":[],"
+            + "\"transactions\":[{\"id\":1,\"kind\":\"expense\",\"account_id\":1,"
+            + "\"phone_id\":1,\"amount_cents\":1000,\"credited_cents\":-5}]}");
+        ok("脏credited清洗移除", LedgerCore.sanitizeBackup(dirtyCr)
+            .optJSONArray("transactions").optJSONObject(0).isNull("credited_cents"));
+
         System.out.println("通过 " + passed + " 项，失败 " + failed + " 项");
         if (failed > 0) System.exit(1);
     }
